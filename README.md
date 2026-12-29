@@ -17,7 +17,8 @@ The build isn't notarised by Apple, so clear the download flag once or macOS wil
 xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins/VST3/"The Collider.vst3" ~/Library/Audio/Plug-Ins/Components/"The Collider.component"
 ```
 
-**From source:** `./build-mac.sh` builds and installs both. It needs CMake and Apple's Command Line Tools, not the full Xcode app.
+**From source:** `./build-mac.sh` builds and installs both. It needs only Apple's Command Line Tools, not the full
+Xcode app; if CMake is missing, the script uses a private copy inside `build-mac`.
 
 ## How it works
 
