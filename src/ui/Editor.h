@@ -1,68 +1,67 @@
 #pragma once
-#include "../PluginProcessor.h"
-#include "../Presets.h"
-#include "Chamber.h"
-#include "Displays.h"
+#include "Panels.h"
+#include "Stage.h"
 
-/** Fixed-size design surface; the editor window scales it. */
-class Console : public juce::Component
+/** Drag this into a DAW track to get the pattern as MIDI. */
+class MidiHandle : public juce::Component, public juce::SettableTooltipClient
 {
 public:
-    static constexpr int designWidth = 1180, designHeight = 752;
+    explicit MidiHandle (Model& m) : model (m) { setMouseCursor (juce::MouseCursor::DraggingHandCursor); setTooltip ("Drag onto a track to get this pattern as MIDI"); }
+    void paint (juce::Graphics&) override;
+    void mouseDrag (const juce::MouseEvent&) override;
+    void mouseUp (const juce::MouseEvent&) override { dragging = false; }
+    static juce::File write (const Model&);
+private:
+    Model& model;
+    bool dragging = false;
+};
 
+/** Fixed-size design surface; the editor window scales it. */
+class Console : public juce::Component, public juce::DragAndDropContainer
+{
+public:
+    static constexpr int designWidth = 1200, designHeight = 764;
     explicit Console (ColliderProcessor&);
     void paint (juce::Graphics&) override;
     void paintOverChildren (juce::Graphics&) override;
     void resized() override;
     void advance (float dt);
     double paintMs() const { return averagePaint; }
+    Model model;
 
 private:
-    struct Row { std::vector<juce::Component*> items; };
-    Knob& knob (const char* id, const juce::String& label, int section);
-    void loadPreset (int index);
-    void showPresetMenu();
-    void setPresetName (const juce::String&);
+    void loadWorld (int);
+    void setName (const juce::String&, int style);
+    void worldMenu();
+    void styleMenu();
 
     ColliderProcessor& processor;
-    State& state;
-    Frame frame;
-    std::vector<Animated*> animated;
-    juce::OwnedArray<Knob> knobs;
-
-    Chamber chamber;
-    Segments launchMode, fieldMode, chaosType;
-    Switch gate, collide;
-    MaterialChip core;
-    GravityPad gravity;
-    ModeDisplay modes;
-    ZapDisplay zap;
-    AttractorDisplay attractor;
-    Scope scope;
-    FlatButton previous { "<" }, next { ">" }, presetName { "First Contact" }, mutateButton { "Mutate" };
+    Stage stage { model };
+    Timeline timeline { model };
+    Inspector inspector { model };
+    FlatButton play { "Play" }, previous { "<" }, next { ">" }, world { "World" }, style { "Garage" }, fresh { "New world" }, varied { "Vary" }, undo { "Undo" }, redo { "Redo" };
+    Choice bars { { "1", "2", "4" } };
+    NumberBox swing, tempo, volume;
+    MidiHandle midi { model };
+    juce::OwnedArray<ParamDial> macros;
     juce::Random random;
+    int worldIndex = 0, styleIndex = 0;
     double paintStart = 0, averagePaint = 0;
-    int presetIndex = 0, voiceCount = -1, particleCount = -1;
-
-    static juce::Rectangle<int> sectionArea (int section);
-    static juce::Rectangle<int> logoArea() { return { 14, 8, 40, 40 }; }
-    static juce::Rectangle<int> statusArea() { return { 960, 8, 208, 40 }; }
 };
 
 class ColliderEditor : public juce::AudioProcessorEditor
 {
 public:
     explicit ColliderEditor (ColliderProcessor&);
-    ~ColliderEditor() override;
+    ~ColliderEditor() override { setLookAndFeel (nullptr); }
     void paint (juce::Graphics& g) override { g.fillAll (theme::ink); }
     void resized() override;
-    void advance (float dt) { console.advance (dt); }
-
+    Console& getConsole() { return console; }
 private:
     theme::LookAndFeel look;
     ColliderProcessor& owner;
     Console console;
-    juce::TooltipWindow tooltips { this, 600 };
+    juce::TooltipWindow tooltips { this, 500 };
     double lastTime = 0;
     juce::VBlankAttachment vblank;
 };

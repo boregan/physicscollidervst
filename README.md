@@ -1,6 +1,7 @@
 # The Collider
 
-A synth where notes are particles. Each key throws particles into a 2D chamber; whatever they hit rings at the note's pitch.
+A physics drum machine. Balls ricochet around a world you build, every collision lands on the beat, and the drums are patched together
+like a modular.
 VST3, AU and standalone, built with JUCE 8.
 
 ## Install on a Mac
@@ -22,19 +23,20 @@ Xcode app; if CMake is missing, the script uses a private copy inside `build-mac
 
 ## How it works
 
-| Section | What it does |
-|---|---|
-| Launch | How each note throws particles: one, a fan, a continuous stream or a random scatter |
-| Chamber | Click to play and move the launcher, drag its arrow to aim, click a wall's name to change its material |
-| Forces | Gravity (drag the pad), attract/repel/orbit fields, charge between particles, chaos-driven tilt, chamber size |
-| Body | The ringing: up to 32 partials per surface, with ratios taken from real bars, glasses, drums and strings |
-| Zap | An FM chirp on each hit that falls from above and lands on the played note |
-| Smear | A feedback delay network whose delay lengths are bent by a Lorenz, Rossler, double-pendulum or LFO source |
+**Distance is time.** Balls fly around a box and set off whatever drum they hit. Each flight is stretched to last a whole number of grid
+steps, so every collision lands in time with your song. Move a drum further away and the gap before it gets longer. The path ahead is
+drawn with a dot for each sixteenth, and the grid underneath shows the pattern that comes out.
 
-Shrink the chamber far enough and the bounces become fast enough to hear as a tone (see *Particle Buzz*).
-
-All notes share one chamber, so held notes knock each other around. Void walls swallow particles; sticky walls soak up their energy.
-Double-click a knob to reset it.
+- **Play:** press play in your DAW (or the plugin's play button) and pick a world. **New world** searches for a fresh one that grooves
+  in the chosen style; **Vary** makes a sibling of the current one.
+- **Shape:** drag drums, pull their ends to turn and stretch them, drag a ball's arrow to aim it. Drag new sounds in from the right.
+  Shift snaps angles. Right-click or Delete removes. Cmd-Z undoes.
+- **Patch:** select a drum and pull its small ring onto another. A cable either triggers the second drum a few steps later or bends its
+  pitch with the first drum's audio.
+- **Overrule:** click an empty step to pin a hit there, or a hit to mute it. Pins (marked with a hole) survive Chaos.
+- **Perform:** Zap, Fold, Length, Chaos, Smash and Space can all be automated. Smash shatters hits into rolls.
+- **Export:** drag **Drag MIDI** onto a track. MIDI notes C1 (36) and up play the drums; 48 and above transpose the tuned ones, with
+  60 as the original pitch.
 
 ## Development
 
@@ -44,7 +46,7 @@ cmake --build build --parallel
 ctest --test-dir build --output-on-failure
 ```
 
-`ColliderTests shots DIR` renders the UI to PNG, `wav DIR` renders every preset, and `levels` prints the volume each preset needs to
-match the others. The engine in `src/engine` has no JUCE dependency.
+`src/engine` has no JUCE dependency. `solve()` in `Scene.cpp` turns a world into a pattern and is a pure function, so the audio thread
+and the UI compute the same thing. `ColliderTests shots DIR` renders the UI, `wav DIR` renders every world, `sounds` profiles each drum.
 
 JUCE is licensed separately (AGPLv3 or commercial). The UI font, Barlow Condensed, is under the SIL Open Font License (`assets/OFL.txt`).

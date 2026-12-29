@@ -2,301 +2,217 @@
 
 namespace collider
 {
+static constexpr int kChunk = 32;
+
 void Engine::prepare (double sampleRate)
 {
     sr = (float) sampleRate;
-    for (auto& v : voices)
-    {
-        for (auto& b : v.banks) b.prepare (sampleRate);
-        v.zap.prepare (sampleRate);
-    }
+    factor = sampleRate > 60000 ? 2 : 4;
+    for (auto& d : drums) d.prepare (sr * (float) factor);
     smear.prepare (sampleRate);
+    int size = 1;
+    while (size < (int) (sr * 1.6f)) size <<= 1;
+    echoL.assign ((size_t) size, 0.0f);
+    echoR.assign ((size_t) size, 0.0f);
     reset();
 }
 
 void Engine::reset()
 {
-    world.clear();
-    for (auto& v : voices)
+    for (auto& d : drums) d.kill();
+    for (auto& ch : halvers) for (auto& h : ch) h.reset();
+    smear.reset(); chaos.reset();
+    std::fill (echoL.begin(), echoL.end(), 0.0f);
+    std::fill (echoR.begin(), echoR.end(), 0.0f);
+    echoPos = 0; echoTime = 0;
+    echoLpL = echoLpR = echoHpL = echoHpR = duck = limiter = dcL = dcR = 0;
+    gain = std::pow (10.0f, controls.volumeDb / 20.0f);
+    space = controls.space;
+    expected = -1; wasPlaying = false; dirty = true;
+}
+
+void Engine::setScene (const Scene& s)
+{
+    for (size_t i = 0; i < kObjects; ++i)
+        if (! s.objects[i].used) drums[i].kill();
+    scene = s;
+    dirty = true;
+}
+
+void Engine::refreshPattern (int c)
+{
+    if (! dirty && solved.chaos == controls.chaos && solved.smash == controls.smash && solved.cycle == c) return;
+    solved = { controls.chaos, controls.smash, c };
+    solve (scene, solved, pattern);
+    dirty = false;
+    cursor = -1;      // find our place again
+}
+
+void Engine::fire (const Event& e)
+{
+    const auto& o = scene.objects[e.object];
+    if (! o.used || o.mute) return;
+    drums[e.object].trigger (o, e, { controls.zap, controls.fold, controls.length }, transpose, ++hitSeed * 7919u + e.object);
+    const bool low = o.sound == Boom || o.sound == Drop;
+    const float a = ((o.x / kWorldW * 2.0f - 1.0f) * (low ? 0.0f : 0.75f) + 1.0f) * kPi * 0.25f;
+    panL[e.object] = std::cos (a) * 1.41421f;
+    panR[e.object] = std::sin (a) * 1.41421f;
+    telemetry.hits[e.object].fetch_add (1, std::memory_order_relaxed);
+}
+
+void Engine::hit (int object, float velocity)
+{
+    if (object < 0 || object >= kObjects) return;
+    Event e;
+    e.object = (uint8_t) object;
+    e.velocity = velocity;
+    fire (e);
+}
+
+void Engine::render (float* left, float* right, int n, const Transport& t)
+{
+    const double perSample = t.bpm / 60.0 / (double) sr;
+    double beat = t.beat;
+    if (t.playing)
     {
-        for (auto& b : v.banks) b.reset();
-        v.zap.stop();
-        v.active = v.held = v.sustained = false;
+        // A jump in the song position: start cleanly from the new place
+        if (! wasPlaying || std::abs (beat - expected) > 0.02) cursor = -1;
+        else beat = expected;                       // keep our own running count between blocks, free of rounding gaps
     }
-    chaos.reset();
-    smear.reset();
-    rng = {};
-    tickPhase = 0;
-    bend = bendNow = limiter = dcL = dcR = residualL = residualR = lastL = lastR = 0;
-    gain = std::pow (10.0f, params.volumeDb / 20.0f);
-    width = params.width;
-    drive = params.drive;
-    pedal = declick = false;
-}
+    wasPlaying = t.playing;
+    float peak = 0;
 
-int Engine::activeVoices() const
-{
-    int n = 0;
-    for (auto& v : voices) n += v.active ? 1 : 0;
-    return n;
-}
-
-void Engine::noteOn (int note, float velocity)
-{
-    int pick = -1;
-    for (int i = 0; i < kVoices && pick < 0; ++i) if (! voices[(size_t) i].active) pick = i;
-    if (pick < 0)
-    {
-        // Steal: prefer released voices, then the oldest
-        auto score = [this] (const Voice& v) { return (uint64_t) (clock - v.started) + (v.held ? 0u : (1ull << 33)); };
-        pick = 0;
-        for (int i = 1; i < kVoices; ++i)
-            if (score (voices[(size_t) i]) > score (voices[(size_t) pick])) pick = i;
-        world.killVoice (pick);
-        for (auto& b : voices[(size_t) pick].banks) b.reset();
-        voices[(size_t) pick].zap.stop();
-        declick = true;
-    }
-    auto& v = voices[(size_t) pick];
-    v.note = note;
-    v.velocity = velocity;
-    v.active = v.held = true;
-    v.sustained = false;
-    v.started = ++clock;
-    v.streamClock = 1.0f;       // first stream particle leaves immediately
-    if (params.launchMode != Stream) launch (pick);
-}
-
-void Engine::release (int i)
-{
-    auto& v = voices[(size_t) i];
-    v.held = v.sustained = false;
-    if (params.gate) world.killVoice (i);
-}
-
-void Engine::noteOff (int note)
-{
-    for (int i = 0; i < kVoices; ++i)
-    {
-        auto& v = voices[(size_t) i];
-        if (! v.active || ! v.held || v.note != note) continue;
-        if (pedal) v.sustained = true;
-        else release (i);
-    }
-}
-
-void Engine::setSustain (bool down)
-{
-    pedal = down;
-    if (! down)
-        for (int i = 0; i < kVoices; ++i)
-            if (voices[(size_t) i].sustained) release (i);
-}
-
-void Engine::allNotesOff()
-{
-    pedal = false;
-    for (int i = 0; i < kVoices; ++i)
-    {
-        voices[(size_t) i].held = voices[(size_t) i].sustained = false;
-        world.killVoice (i);
-    }
-}
-
-void Engine::spawnOne (int i, float offsetDegrees, float speedScale)
-{
-    const auto& v = voices[(size_t) i];
-    const float x = clampf (params.emitX + (float) (v.note - 60) / 60.0f, -0.9f, 0.9f);   // keyboard spreads across the box
-    const float a = (params.angle + offsetDegrees) * kPi / 180.0f;
-    world.spawn (i, x, params.emitY, a, params.speed * speedScale * (0.4f + 0.6f * v.velocity), params);
-}
-
-void Engine::launch (int i)
-{
-    const int n = params.burstCount;
-    if (params.launchMode == Single)
-        spawnOne (i, rng.bipolar() * params.spread * 0.5f, 1.0f);
-    else if (params.launchMode == Burst)
-        for (int k = 0; k < n; ++k)     // a fan across the spread angle; 360 degrees closes into a ring
-        {
-            const float t = params.spread >= 359.0f ? (float) k / (float) n : (n > 1 ? (float) k / (float) (n - 1) : 0.5f);
-            spawnOne (i, (t - 0.5f) * params.spread, 1.0f);
-        }
-    else
-        for (int k = 0; k < n; ++k)
-            spawnOne (i, rng.next() * 360.0f, 0.3f + 1.2f * rng.next());
-}
-
-void Engine::impact (const Impact& h)
-{
-    auto& v = voices[(size_t) h.voice];
-    if (! v.active) return;
-    const float heft = std::cbrt (h.mass);
-    const float force = std::min (1.5f, std::pow (h.speed / 6.0f, 0.7f) * (0.5f + 0.5f * heft)) * (0.2f + 0.8f * v.velocity);
-    const float hardness = params.brightness * (0.55f + 0.45f * std::min (1.2f, force)) / (0.75f + 0.25f * heft);
-    // Where the particle lands moves the strike point, so no two bounces are quite alike
-    const float where = params.strikePos + (h.along - 0.5f) * 0.5f;
-    const int m = params.material[(size_t) h.surface];
-
-    auto& b = v.banks[(size_t) h.surface];
-    b.configure (440.0f * std::exp2 (((float) v.note - 69.0f + bendNow) / 12.0f), m, params);
-    b.strike (rng.next() < 0.5f ? -force : force, where < 0 ? -where : (where > 1 ? 2 - where : where), hardness, h.x);
-    v.zap.trigger (force, h.x, params);
-    telemetry.push ({ h.x, h.y, h.along, force, h.surface, m });
-}
-
-void Engine::tick()
-{
-    const float dt = (float) kTick / sr;
-    bendNow += (bend - bendNow) * std::min (1.0f, dt * 200.0f);
-    if (std::abs (bend - bendNow) < 0.001f) bendNow = bend;
-
-    chaos.step (params.chaosType, dt * params.chaosRate);
-    tiltX = params.gravityX + params.chaosTilt * chaos.out[0];
-    tiltY = params.gravityY + params.chaosTilt * chaos.out[1];
-
-    if (params.launchMode == Stream)
-        for (int i = 0; i < kVoices; ++i)
-        {
-            auto& v = voices[(size_t) i];
-            if (! v.active || ! v.held) continue;
-            v.streamClock += dt * params.streamRate;
-            if (v.streamClock >= 1.0f)
-            {
-                v.streamClock = std::min (1.0f, v.streamClock - 1.0f);
-                spawnOne (i, rng.bipolar() * params.spread * 0.5f, 1.0f);
-            }
-        }
-
-    world.step (dt, params, tiltX, tiltY, [this] (const Impact& h) { impact (h); });
-
-    for (int i = 0; i < kVoices; ++i)
-    {
-        auto& v = voices[(size_t) i];
-        if (! v.active) continue;
-        const float f0 = 440.0f * std::exp2 (((float) v.note - 69.0f + bendNow) / 12.0f);
-        bool ringing = v.zap.isActive();
-        for (int s = 0; s < kSurfaces; ++s)
-        {
-            auto& b = v.banks[(size_t) s];
-            if (! b.isRinging()) continue;
-            b.configure (f0, params.material[(size_t) s], params);
-            b.updateEnergy();
-            ringing |= b.isRinging();
-        }
-        if (! ringing && world.count (i) == 0 && ! (v.held && params.launchMode == Stream))
-            v.active = false;
-    }
-    smear.update (params, chaos.out);
-}
-
-void Engine::renderChunk (float* l, float* r, int n)
-{
-    std::fill (l, l + n, 0.0f);
-    std::fill (r, r + n, 0.0f);
-    float zl[kTick] = {}, zr[kTick] = {};
-
-    for (auto& v : voices)
-    {
-        if (! v.active) continue;
-        for (auto& b : v.banks) if (b.isRinging()) b.process (l, r, n);
-        if (v.zap.isActive())
-            v.zap.process (zl, zr, n, 440.0f * std::exp2 (((float) v.note - 69.0f + bendNow) / 12.0f), params);
-    }
-
-    const float body = 0.5f * std::cos (params.bodyZap * kPi * 0.5f), zap = 0.5f * std::sin (params.bodyZap * kPi * 0.5f);
-    for (int i = 0; i < n; ++i) { l[i] = l[i] * body + zl[i] * zap; r[i] = r[i] * body + zr[i] * zap; }
-
-    // A stolen voice stops dead; fade out from the last sample instead of clicking
-    if (declick) { residualL = lastL - l[0]; residualR = lastR - r[0]; declick = false; }
-    const float fade = std::exp (-1.0f / (0.003f * sr));
-    for (int i = 0; i < n; ++i)
-    {
-        l[i] += residualL; r[i] += residualR;
-        residualL *= fade; residualR *= fade;
-    }
-    lastL = l[n - 1]; lastR = r[n - 1];
-
-    smear.process (l, r, n);
-
-    const float gainT = std::pow (10.0f, params.volumeDb / 20.0f);
-    const float dcK = 1.0f - std::exp (-2.0f * kPi * 8.0f / sr);
-    const float slow = 1.0f - std::exp (-1.0f / (0.15f * sr));
-    for (int i = 0; i < n; ++i)
-    {
-        gain += (gainT - gain) * 0.002f;
-        width += (params.width - width) * 0.002f;
-        drive += (params.drive - drive) * 0.002f;
-
-        dcL += (l[i] - dcL) * dcK;  l[i] -= dcL;
-        dcR += (r[i] - dcR) * dcK;  r[i] -= dcR;
-
-        const float mid = 0.5f * (l[i] + r[i]), side = 0.5f * (l[i] - r[i]) * width;
-        const float pre = 1.0f + drive * drive * 11.0f, blend = std::min (1.0f, drive * 5.0f), post = 1.0f / std::sqrt (pre);
-        auto shape = [&] (float x) { return (x + (std::tanh (x * pre) * post - x) * blend) * gain; };
-        float a = shape (mid + side), b = shape (mid - side);
-
-        // Instant-attack limiter: the output can never exceed full scale
-        const float peak = std::max (std::abs (a), std::abs (b));
-        limiter = peak > limiter ? peak : limiter + (peak - limiter) * slow;
-        const float g = limiter > 0.97f ? 0.97f / limiter : 1.0f;
-        l[i] = a * g;
-        r[i] = b * g;
-    }
-}
-
-void Engine::render (float* left, float* right, int n)
-{
-    auto w = telemetry.scopeWrite.load (std::memory_order_relaxed);
-    float pl = 0, pr = 0;
     while (n > 0)
     {
-        if (tickPhase == 0) tick();
-        const int c = std::min (n, kTick - tickPhase);
-        renderChunk (left, right, c);
+        int c = std::min (n, kChunk);
+        if (t.playing)
+        {
+            const double loop = (double) scene.bars * 4.0;
+            const int now = (int) std::floor (beat / loop + 1.0e-9);
+            if (now != cycle) { cycle = now; cursor = -1; }
+            refreshPattern (cycle);
+            const double local = beat - (double) cycle * loop;
+            auto due = [&] (int i) { return swung (pattern.events[(size_t) i].beat, controls.swing); };
+            constexpr double tiny = 1.0e-7;
+            if (cursor < 0)
+            {
+                cursor = 0;
+                while (cursor < pattern.count && due (cursor) < local - tiny) ++cursor;
+            }
+            while (cursor < pattern.count && due (cursor) <= local + perSample * 0.5) fire (pattern.events[(size_t) cursor++]);
+            // Stop the chunk exactly at the next hit or the loop point, whichever is sooner
+            const double next = cursor < pattern.count ? std::min (due (cursor), loop) : loop;
+            c = std::min (c, std::max (1, (int) std::ceil ((next - local) / perSample - 0.5)));
+        }
+        else refreshPattern (cycle);
+
+        renderChunk (left, right, c, t.bpm);
+        auto w = telemetry.scopeWrite.load (std::memory_order_relaxed);
         for (int i = 0; i < c; ++i)
         {
-            pl = std::max (pl, std::abs (left[i]));
-            pr = std::max (pr, std::abs (right[i]));
-            telemetry.scope[w++ % Telemetry::scopeSize].store (0.5f * (left[i] + right[i]), std::memory_order_relaxed);
+            peak = std::max (peak, std::max (std::abs (left[i]), std::abs (right[i])));
+            telemetry.scope[(w + (uint32_t) i) % Telemetry::scopeSize].store (0.5f * (left[i] + right[i]), std::memory_order_relaxed);
         }
-        tickPhase = (tickPhase + c) % kTick;
+        telemetry.scopeWrite.store (w + (uint32_t) c, std::memory_order_release);
         left += c; right += c; n -= c;
+        beat += perSample * c;
     }
-    telemetry.scopeWrite.store (w, std::memory_order_release);
-    telemetry.peakL.store (std::max (pl, telemetry.peakL.load() * 0.93f));
-    telemetry.peakR.store (std::max (pr, telemetry.peakR.load() * 0.93f));
+    expected = beat;
+    telemetry.playing.store (t.playing);
+    telemetry.beat.store (unswung (beat, controls.swing));
+    telemetry.peak.store (std::max (peak, telemetry.peak.load() * 0.92f));
+    telemetry.space.store (smear.level);
+    for (size_t i = 0; i < kObjects; ++i) telemetry.levels[i].store (drums[i].isActive() ? drums[i].level() : 0.0f, std::memory_order_relaxed);
 }
 
-void Engine::publish()
+void Engine::renderChunk (float* l, float* r, int n, double bpm)
 {
-    constexpr auto rx = std::memory_order_relaxed;
-    int alive = 0;
-    for (size_t i = 0; i < kMaxParticles; ++i)
+    // Which drums are sounding, and which patch cables carry audio into them
+    std::array<int, kObjects> live;
+    int liveCount = 0;
+    for (int i = 0; i < kObjects; ++i) if (drums[(size_t) i].isActive()) live[(size_t) liveCount++] = i;
+    std::array<const Cable*, kCables> patches;
+    int patchCount = 0;
+    for (auto& c : scene.cables)
+        if (c.used && c.modulate && drums[c.from].isActive() && drums[c.to].isActive()) patches[(size_t) patchCount++] = &c;
+
+    std::array<float, kChunk> lowBus {};
+    float low = 0;
+    for (int i = 0; i < kObjects; ++i)
+        if (drums[(size_t) i].isActive() && scene.objects[(size_t) i].sound == Boom) low = std::max (low, drums[(size_t) i].level());
+
+    for (int i = 0; i < n; ++i)
     {
-        const auto& p = world.particles[i];
-        auto& d = telemetry.dots[i];
-        d.x.store (p.x, rx); d.y.store (p.y, rx); d.radius.store (p.radius, rx);
-        d.fade.store (std::min (1.0f, (p.life - p.age) * 4.0f), rx);
-        d.material.store (params.material[(size_t) p.lastSurface], rx);
-        d.id.store (p.alive ? p.id : 0, rx);
-        alive += p.alive ? 1 : 0;
+        float in[3][4] = {};
+        for (int s = 0; s < factor; ++s)
+        {
+            std::array<float, kObjects> patch {};
+            for (int k = 0; k < patchCount; ++k)
+                patch[patches[(size_t) k]->to] += drums[patches[(size_t) k]->from].output() * patches[(size_t) k]->amount * 2.5f;
+            for (int k = 0; k < liveCount; ++k)
+            {
+                const auto j = (size_t) live[(size_t) k];
+                const float v = drums[j].process (patch[j]);
+                if (scene.objects[j].sound == Boom) in[0][s] += v;
+                else { in[1][s] += v * panL[j]; in[2][s] += v * panR[j]; }
+            }
+        }
+        float out[3];
+        for (size_t ch = 0; ch < 3; ++ch)
+        {
+            auto& h = halvers[ch];
+            out[ch] = factor == 4 ? h[1].process (h[0].process (in[ch][0], in[ch][1]), h[0].process (in[ch][2], in[ch][3]))
+                                  : h[0].process (in[ch][0], in[ch][1]);
+        }
+        lowBus[(size_t) i] = out[0]; l[i] = out[1]; r[i] = out[2];
     }
-    std::array<float, kMaxModes> levels {};
-    float zapLevel = 0, zapOct = 0;
-    for (auto& v : voices)
+
+    // Space: a dirty ping-pong echo in time with the song, feeding the smear. The kick stays dry and pushes it all down.
+    chaos.step (0, (float) n / sr * 0.7f);
+    space += (controls.space - space) * std::min (1.0f, (float) n / (0.03f * sr));
+    const float sp = space;
+    smear.update ({ 1.0f, 0.25f + 0.55f * sp, 0.45f, 0.25f + 0.35f * sp }, chaos.out);
+    const int mask = (int) echoL.size() - 1;
+    const float target = std::min ((float) (60.0 / bpm * 0.75) * sr, (float) mask - 4.0f);
+    if (echoTime <= 0) echoTime = target;
+    const float feedback = 0.25f + 0.5f * sp, lpK = 1.0f - std::exp (-2.0f * kPi * 3600.0f / sr), hpK = 1.0f - std::exp (-2.0f * kPi * 260.0f / sr);
+    float wl[kChunk], wr[kChunk], el[kChunk], er[kChunk];
+    for (int i = 0; i < n; ++i)
     {
-        if (! v.active) continue;
-        for (auto& b : v.banks)
-            if (b.isRinging())
-                for (int m = 0; m < params.modes; ++m) levels[(size_t) m] = std::max (levels[(size_t) m], b.modeLevel (m));
-        if (v.zap.level() > zapLevel) { zapLevel = v.zap.level(); zapOct = v.zap.octave(); }
+        echoTime += (target - echoTime) * 0.0004f;
+        const int whole = (int) echoTime;
+        const float frac = echoTime - (float) whole;
+        auto read = [&] (const std::vector<float>& b) { const float a = b[(size_t) ((echoPos - whole) & mask)], c = b[(size_t) ((echoPos - whole - 1) & mask)]; return a + (c - a) * frac; };
+        const float dl = read (echoL), dr = read (echoR);
+        echoLpL += (dl - echoLpL) * lpK; echoLpR += (dr - echoLpR) * lpK;
+        echoHpL += (echoLpL - echoHpL) * hpK; echoHpR += (echoLpR - echoHpR) * hpK;
+        el[i] = echoLpL - echoHpL; er[i] = echoLpR - echoHpR;
+        echoPos = (echoPos + 1) & mask;
+        const float mono = 0.5f * (l[i] + r[i]);
+        echoL[(size_t) echoPos] = std::tanh (mono * 0.9f + er[i] * feedback * 1.2f);
+        echoR[(size_t) echoPos] = std::tanh (el[i] * feedback * 1.2f);
+        wl[i] = l[i] * 0.6f + el[i] * 0.7f;
+        wr[i] = r[i] * 0.6f + er[i] * 0.7f;
     }
-    for (size_t m = 0; m < kMaxModes; ++m) telemetry.modes[m].store (levels[m], rx);
-    for (size_t k = 0; k < 3; ++k) telemetry.chaos[k].store (chaos.out[k], rx);
-    telemetry.gx.store (tiltX, rx); telemetry.gy.store (tiltY, rx);
-    telemetry.zapLevel.store (zapLevel, rx); telemetry.zapOctave.store (zapOct, rx);
-    telemetry.smear.store (smear.level, rx);
-    telemetry.voices.store (activeVoices(), rx); telemetry.particles.store (alive, rx);
+    smear.process (wl, wr, n);
+
+    const float gainT = std::pow (10.0f, controls.volumeDb / 20.0f), wet = sp * sp * 0.75f + sp * 0.2f;
+    const float release = 1.0f - std::exp (-1.0f / (0.12f * sr)), dcK = 1.0f - std::exp (-2.0f * kPi * 12.0f / sr);
+    for (int i = 0; i < n; ++i)
+    {
+        duck += (low - duck) * (low > duck ? 0.02f : 0.0006f);
+        const float fx = wet * (1.0f - 0.7f * std::min (1.0f, duck)), bed = 1.0f - 0.22f * std::min (1.0f, duck);
+        gain += (gainT - gain) * 0.002f;
+        const float k = lowBus[(size_t) i];
+        float a = k + l[i] * bed + (wl[i] * 0.7f + el[i] * 0.8f) * fx;
+        float b = k + r[i] * bed + (wr[i] * 0.7f + er[i] * 0.8f) * fx;
+        dcL += (a - dcL) * dcK; dcR += (b - dcR) * dcK;
+        a = std::tanh ((a - dcL) * 0.8f) * gain;
+        b = std::tanh ((b - dcR) * 0.8f) * gain;
+        const float p = std::max (std::abs (a), std::abs (b));
+        limiter = p > limiter ? p : limiter + (p - limiter) * release;
+        const float g = limiter > 0.97f ? 0.97f / limiter : 1.0f;
+        l[i] = a * g; r[i] = b * g;
+    }
 }
 }

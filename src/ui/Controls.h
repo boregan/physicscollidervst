@@ -1,79 +1,43 @@
 #pragma once
-#include "../Parameters.h"
-#include "Theme.h"
+#include "Model.h"
 
-using State = juce::AudioProcessorValueTreeState;
-
-class Knob : public juce::Slider, public Animated
+/** Rotary control that can light up. */
+class Dial : public juce::Slider
 {
 public:
-    Knob (State&, const char* id, const juce::String& label, int section);
+    Dial (const juce::String& label, juce::Colour, bool large = false);
     void paint (juce::Graphics&) override;
-    void tick (const Frame&) override;
     void mouseEnter (const juce::MouseEvent& e) override { Slider::mouseEnter (e); repaint(); }
     void mouseExit (const juce::MouseEvent& e) override { Slider::mouseExit (e); repaint(); }
-
+    void setHeat (float h, float t) { if (std::abs (h - heat) > 0.01f || h > 0.02f) { heat = h; time = t; repaint(); } }
+    void setColour (juce::Colour c) { if (c != colour) { colour = c; repaint(); } }
+    std::function<juce::String (double)> format;
 private:
-    juce::RangedAudioParameter& param;
     juce::String label;
-    int section;
-    float energy = 0, phase = 0;
-    bool bipolar;
+    juce::Colour colour;
+    bool large;
+    float heat = 0, time = 0;
+};
+
+class ParamDial : public Dial
+{
+public:
+    ParamDial (juce::AudioProcessorValueTreeState&, const char* id, const juce::String& label, juce::Colour, bool large = false);
+private:
     juce::SliderParameterAttachment attachment;
 };
 
-/** A row of options with a highlight that slides to the active one. */
-class Segments : public juce::Component, public Animated, public juce::SettableTooltipClient
+/** Compact "Label value" box: drag up and down. */
+class NumberBox : public juce::Slider
 {
 public:
-    Segments (State&, const char* id, int section);
+    NumberBox (juce::AudioProcessorValueTreeState&, const char* id, const juce::String& label);
     void paint (juce::Graphics&) override;
-    void mouseDown (const juce::MouseEvent&) override;
-    bool keyPressed (const juce::KeyPress&) override;
-    void focusGained (FocusChangeType) override { repaint(); }
-    void focusLost (FocusChangeType) override { repaint(); }
-    void tick (const Frame&) override;
-
-private:
-    juce::AudioParameterChoice& param;
-    int section, index = 0;
-    float shown = 0;
-    juce::ParameterAttachment attachment;
-};
-
-class Switch : public juce::Component, public Animated, public juce::SettableTooltipClient
-{
-public:
-    Switch (State&, const char* id, const juce::String& label, int section);
-    void paint (juce::Graphics&) override;
-    void mouseDown (const juce::MouseEvent&) override { attachment.setValueAsCompleteGesture (on ? 0.0f : 1.0f); }
-    bool keyPressed (const juce::KeyPress&) override;
-    void focusGained (FocusChangeType) override { repaint(); }
-    void focusLost (FocusChangeType) override { repaint(); }
-    void tick (const Frame&) override;
-
+    juce::String overrideText;
 private:
     juce::String label;
-    int section;
-    bool on = false;
-    float shown = 0;
-    juce::ParameterAttachment attachment;
-};
-
-void showMaterialMenu (juce::RangedAudioParameter&, juce::Component& parent, juce::Rectangle<int> areaInParent);
-
-class MaterialChip : public juce::Component, public juce::SettableTooltipClient
-{
-public:
-    MaterialChip (State&, const char* id, const juce::String& prefix);
-    void paint (juce::Graphics&) override;
-    void mouseDown (const juce::MouseEvent&) override { showMaterialMenu (param, *this, getLocalBounds()); }
-
-private:
     juce::RangedAudioParameter& param;
-    juce::String prefix;
-    int value = 0;
-    juce::ParameterAttachment attachment;
+    juce::SliderParameterAttachment attachment;
 };
 
 class FlatButton : public juce::Button
@@ -81,4 +45,19 @@ class FlatButton : public juce::Button
 public:
     explicit FlatButton (const juce::String& text) : juce::Button (text) { setMouseCursor (juce::MouseCursor::PointingHandCursor); }
     void paintButton (juce::Graphics&, bool over, bool down) override;
+    juce::Colour highlight = theme::volt;
+};
+
+class Choice : public juce::Component
+{
+public:
+    Choice (juce::StringArray names) : items (std::move (names)) { setMouseCursor (juce::MouseCursor::PointingHandCursor); }
+    void paint (juce::Graphics&) override;
+    void mouseDown (const juce::MouseEvent&) override;
+    void set (int i) { if (i != index) { index = i; repaint(); } }
+    std::function<void (int)> onPick;
+    juce::Colour colour = theme::volt;
+private:
+    juce::StringArray items;
+    int index = 0;
 };

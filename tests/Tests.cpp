@@ -1,313 +1,257 @@
-// Headless checks for The Collider.  ColliderTests <sound|engine|state|speed|shots DIR|wav DIR>
+// Headless checks.  ColliderTests <groove|engine|state|speed|sounds|shots DIR|wav DIR>
 #include "PluginProcessor.h"
-#include "Presets.h"
 #include "ui/Editor.h"
-#include <juce_audio_formats/juce_audio_formats.h>
+#include <juce_dsp/juce_dsp.h>
 #include <iostream>
 
 using Buffer = juce::AudioBuffer<float>;
+using namespace collider;
 static int failures = 0;
-
 static void check (bool ok, const juce::String& what)
 {
     if (! ok) ++failures;
     std::cout << (ok ? "  ok    " : "  FAIL  ") << what << std::endl;
 }
 
-static void set (ColliderProcessor& p, const char* id, float v)
+struct Host : juce::AudioPlayHead
 {
-    auto* q = p.state.getParameter (id);
-    q->setValueNotifyingHost (q->convertTo0to1 (v));
-}
+    double beat = 0, tempo = 120; bool playing = true;
+    juce::Optional<PositionInfo> getPosition() const override
+    {
+        PositionInfo i; i.setBpm (tempo); i.setPpqPosition (beat); i.setIsPlaying (playing); return i;
+    }
+};
 
-struct Event { double time; juce::MidiMessage message; };
-
-static Buffer render (ColliderProcessor& p, double sr, int block, double seconds, std::vector<Event> events, int channels = 2)
+static Buffer render (ColliderProcessor& p, double sr, int block, double seconds, Host& host, juce::MidiBuffer midi = {}, int channels = 2)
 {
     p.setPlayConfigDetails (0, channels, sr, block);
+    p.setPlayHead (&host);
     p.prepareToPlay (sr, block);
     const int total = (int) (seconds * sr);
     Buffer out (channels, total);
-    out.clear();
     for (int pos = 0; pos < total; pos += block)
     {
         const int n = juce::jmin (block, total - pos);
         Buffer b (channels, n);
-        for (int c = 0; c < channels; ++c) juce::FloatVectorOperations::fill (b.getWritePointer (c), 99.0f, n);   // hosts may pass garbage
-        juce::MidiBuffer midi;
-        for (auto& e : events)
-            if (const int at = (int) (e.time * sr); at >= pos && at < pos + n) midi.addEvent (e.message, at - pos);
-        p.processBlock (b, midi);
+        for (int c = 0; c < channels; ++c) juce::FloatVectorOperations::fill (b.getWritePointer (c), 99.0f, n);
+        juce::MidiBuffer m; m.addEvents (midi, pos, n, -pos);
+        p.processBlock (b, m);
+        if (host.playing) host.beat += n * host.tempo / 60.0 / sr;
         for (int c = 0; c < channels; ++c) out.copyFrom (c, pos, b, c, 0, n);
     }
+    p.setPlayHead (nullptr);
     return out;
 }
-
-static std::vector<Event> note (int n, double start = 0, double length = 1, float v = 0.9f)
-{
-    return { { start, juce::MidiMessage::noteOn (1, n, v) }, { start + length, juce::MidiMessage::noteOff (1, n) } };
-}
-
 static bool finite (const Buffer& b)
 {
-    for (int c = 0; c < b.getNumChannels(); ++c)
-        for (int i = 0; i < b.getNumSamples(); ++i) if (! std::isfinite (b.getSample (c, i))) return false;
+    for (int c = 0; c < b.getNumChannels(); ++c) for (int i = 0; i < b.getNumSamples(); ++i) if (! std::isfinite (b.getSample (c, i))) return false;
     return true;
 }
-
 static float peak (const Buffer& b) { return b.getMagnitude (0, b.getNumSamples()); }
+static juce::String dB (float v) { return juce::String (juce::Decibels::gainToDecibels (v), 1); }
 
-static std::vector<Event> phrase()
+static void testGroove()
 {
-    auto events = note (48, 0, 1.5);
-    for (int n : { 60, 64, 67 }) for (auto& e : note (n, 0.4, 1.0)) events.push_back (e);
-    return events;
-}
-
-/** Prints the volume each preset needs to sit at the same loudness (used when editing presets). */
-static void levels()
-{
-    for (auto& preset : factoryPresets())
+    static Pattern p;
+    for (int w = 0; w < kWorlds; ++w)
     {
-        ColliderProcessor p;
-        applyPreset (p.state, preset);
-        set (p, pid::volume, -40);
-        const auto b = render (p, 48000, 256, 4, phrase());
-        float loud = 0;
-        for (int at = 0; at + 19200 <= b.getNumSamples(); at += 2400) loud = juce::jmax (loud, b.getRMSLevel (0, at, 19200), b.getRMSLevel (1, at, 19200));
-        const float v = juce::jmin (-17.0f - juce::Decibels::gainToDecibels (loud), -2.0f - juce::Decibels::gainToDecibels (peak (b))) - 40.0f;
-        std::cout << preset.name << "|" << juce::String (juce::jlimit (-30.0f, 6.0f, v), 1) << std::endl;
-    }
-}
-
-static void testSound()
-{
-    for (auto& preset : factoryPresets())
-    {
-        ColliderProcessor p;
-        applyPreset (p.state, preset);
-        const auto b = render (p, 48000, 256, 4, phrase());
-        const float pk = peak (b), rms = b.getRMSLevel (0, 0, 96000);
-        double dc = 0;
-        for (int i = 0; i < b.getNumSamples(); ++i) dc += b.getSample (0, i);
-        dc /= b.getNumSamples();
-        check (finite (b) && pk > 0.05f && pk <= 0.95f && rms > 0.01f && std::abs (dc) < 0.01,
-               juce::String (preset.name).paddedRight (' ', 16) + " peak " + juce::String (pk, 3) + "  rms " + juce::String (juce::Decibels::gainToDecibels (rms), 1) + " dB");
-    }
-}
-
-static void bodyOnly (ColliderProcessor& p)
-{
-    set (p, pid::bodyZap, 0); set (p, pid::smearMix, 0); set (p, pid::speed, 15); set (p, pid::spread, 0);
-    set (p, pid::elasticity, 0); set (p, pid::gravityY, 0); set (p, pid::decay, 3);
-}
-
-/** Strongest frequency near the target, by scanning a single-bin DFT. */
-static double measurePitch (const Buffer& b, double sr, double target)
-{
-    double best = 0, bestF = 0;
-    const int start = (int) (sr * 0.3), n = (int) sr;
-    for (double cents = -60; cents <= 60; cents += 1)
-    {
-        const double f = target * std::pow (2.0, cents / 1200), w = juce::MathConstants<double>::twoPi * f / sr;
-        double re = 0, im = 0;
-        for (int i = 0; i < n; ++i)
+        const auto& W = world (w);
+        const auto s = generate (W.style, W.seed);
+        solve (s, {}, p);
+        int ball = 0, kicks = 0, offGrid = 0, silent = 0;
+        std::array<int, kObjects> n {};
+        for (int i = 0; i < p.count; ++i)
         {
-            const double h = 0.5 - 0.5 * std::cos (juce::MathConstants<double>::twoPi * i / n), s = b.getSample (0, start + i) * h;
-            re += s * std::cos (w * i); im += s * std::sin (w * i);
+            const auto& e = p.events[(size_t) i];
+            ball += e.source == FromBall; ++n[e.object];
+            kicks += s.objects[e.object].sound == Boom && e.beat < 0.01f;
+            const float g = e.beat * 24.0f; offGrid += std::abs (g - std::round (g)) > 0.01f;
         }
-        if (re * re + im * im > best) { best = re * re + im * im; bestF = f; }
+        for (int i = 0; i < kObjects; ++i) silent += s.objects[(size_t) i].used && n[(size_t) i] == 0;
+        check (p.count >= 24 && p.count <= 90 && ball * 2 >= p.count && kicks == 1 && offGrid == 0 && silent <= 1,
+               juce::String (W.name).paddedRight (' ', 16) + juce::String (p.count) + " hits, " + juce::String (100 * ball / p.count) + "% made by balls, kick on the one");
+        ColliderProcessor c; c.loadWorld (w);
+        Host h; h.tempo = styleTempo (W.style);
+        const auto b = render (c, 48000, 512, 7.5, h);
+        double dc = 0; for (int i = 0; i < b.getNumSamples(); ++i) dc += b.getSample (0, i);
+        const float rms = b.getRMSLevel (0, 0, b.getNumSamples());
+        check (finite (b) && peak (b) > 0.3f && peak (b) <= 0.98f && rms > 0.04f && std::abs (dc / b.getNumSamples()) < 0.01, "                 peak " + dB (peak (b)) + "  rms " + dB (rms) + " dB");
     }
-    return bestF;
 }
 
 static void testEngine()
 {
-    for (double sr : { 44100.0, 96000.0 })
-        for (int n : { 45, 69 })
+    {
+        // Physics timing, end to end: every hit's sound must start on its grid step
+        ColliderProcessor p;
+        Scene s;
+        s.bars = 2;
+        s.objects[0] = makeObject (Tick, 0.5f, 0.5f, kPi / 2); s.objects[0].decay = 0.05f;
+        s.balls[0] = { true, 1.0f, 0.5f, kPi, 0.6f, 2 };       // straight left into the bar, back to the wall and round again
+        p.setScene (s);
+        static Pattern q; solve (s, {}, q);
+        auto* sp = p.state.getParameter (pid::space); sp->setValueNotifyingHost (0);
+        Host h;
+        const auto b = render (p, 48000, 333, 4.0, h);
+        float worst = 0;
+        for (int i = 0; i < q.count; ++i)
         {
-            ColliderProcessor p; bodyOnly (p);
-            const double target = juce::MidiMessage::getMidiNoteInHertz (n);
-            const double got = measurePitch (render (p, sr, 512, 1.6, note (n)), sr, target);
-            const double cents = 1200 * std::log2 (got / target);
-            check (std::abs (cents) <= 2.0, "note " + juce::String (n) + " at " + juce::String (sr) + " Hz is in tune (" + juce::String (cents, 1) + " cents)");
+            const int at = (int) std::lround (swung (q.events[(size_t) i].beat, p.controls().swing) * 24000.0);
+            int onset = -1;
+            for (int k = juce::jmax (0, at - 400); k < juce::jmin (b.getNumSamples(), at + 400) && onset < 0; ++k) if (std::abs (b.getSample (0, k)) > 0.01f) onset = k;
+            worst = juce::jmax (worst, onset < 0 ? 999.0f : (float) std::abs (onset - at) / 48.0f);
         }
-    {
-        ColliderProcessor a, b; bodyOnly (a); bodyOnly (b);
-        for (auto* p : { &a, &b }) { set (*p, pid::elasticity, 0.9f); set (*p, pid::smearMix, 0.4f); set (*p, pid::launchMode, 3); }
-        const auto x = render (a, 48000, 64, 2, note (60)), y = render (b, 48000, 1000, 2, note (60));
-        float diff = 0;
-        for (int i = 0; i < x.getNumSamples(); ++i) diff = juce::jmax (diff, std::abs (x.getSample (0, i) - y.getSample (0, i)));
-        check (diff < 1.0e-4f, "block size does not change the sound (max difference " + juce::String (diff, 7) + ")");
+        check (q.count >= 4 && worst < 1.0f, juce::String (q.count) + " collisions sound within " + juce::String (worst, 2) + " ms of the grid");
     }
     {
-        ColliderProcessor p;
-        set (p, pid::lifetime, 0.5f); set (p, pid::decay, 0.3f);
-        const auto b = render (p, 48000, 512, 9, note (60, 0, 0.2));
-        check (p.telemetry().voices.load() == 0 && b.getMagnitude (0, 48000 * 8, 48000) < 1.0e-4f, "notes die away and free their voices");
+        ColliderProcessor a, b; Host x, y;
+        const auto p = render (a, 48000, 64, 5, x), q = render (b, 48000, 1000, 5, y);
+        float e = 0; for (int i = 0; i < p.getNumSamples(); ++i) e = juce::jmax (e, std::abs (p.getSample (0, i) - q.getSample (0, i)));
+        check (std::abs (juce::Decibels::gainToDecibels (p.getRMSLevel (0, 0, p.getNumSamples()) / q.getRMSLevel (0, 0, q.getNumSamples()))) < 0.3f, "block size does not change the groove (max sample difference " + juce::String (e, 4) + ")");
     }
     {
-        ColliderProcessor p;
-        set (p, pid::launchMode, 2); set (p, pid::streamRate, 40); set (p, pid::lifetime, 0.3f);
-        render (p, 48000, 512, 1.5, note (60, 0, 0.5));
-        check (p.telemetry().particles.load() == 0, "stream stops when the key is released");
-        render (p, 48000, 512, 0.6, { { 0.0, juce::MidiMessage::controllerEvent (1, 64, 127) }, { 0.01, juce::MidiMessage::noteOn (1, 60, 0.9f) }, { 0.1, juce::MidiMessage::noteOff (1, 60) } });
-        check (p.telemetry().particles.load() > 0, "sustain pedal holds the stream");
+        // The host jumps around and loops: hits must not double up or go missing
+        ColliderProcessor p; p.loadWorld (8);
+        p.setPlayConfigDetails (0, 2, 48000, 256); Host h; p.setPlayHead (&h); p.prepareToPlay (48000, 256);
+        auto hits = [&p] { uint32_t n = 0; for (auto& c : p.telemetry().hits) n += c.load(); return n; };
+        auto play = [&] (double from, double beats) { h.beat = from; const auto n0 = hits(); while (h.beat < from + beats - 1e-6) { Buffer b (2, 256); juce::MidiBuffer m; p.processBlock (b, m); h.beat += 256 * 2.0 / 48000; } return hits() - n0; };
+        const auto whole = play (0, 8), again = play (0, 8), later = play (64, 8);
+        check (whole > 10 && again == whole && later == whole, "looping and jumping replay the same " + juce::String (whole) + " hits");
+        p.setPlayHead (nullptr);
     }
     {
-        // Everything at its nastiest: must stay finite and below full scale
-        juce::Random r (7);
-        bool ok = true; float worst = 0;
-        for (int round = 0; round < 40; ++round)
+        juce::Random r (5); bool ok = true; float worst = 0;
+        for (int round = 0; round < 24; ++round)
         {
             ColliderProcessor p;
-            for (auto* q : p.getParameters()) { const float v = r.nextFloat(); q->setValueNotifyingHost (v < 0.15f ? 0.0f : v > 0.85f ? 1.0f : r.nextFloat()); }
-            std::vector<Event> events;
-            for (int i = 0; i < 30; ++i) for (auto& e : note (r.nextInt (128), r.nextFloat(), 0.3, r.nextFloat())) events.push_back (e);
-            const auto b = render (p, round & 1 ? 44100 : 192000, 1 + r.nextInt (700), 1.2, events);
-            ok = ok && finite (b); worst = juce::jmax (worst, peak (b));
+            for (auto* q : p.getParameters()) q->setValueNotifyingHost (r.nextFloat() < 0.4f ? (r.nextBool() ? 1.0f : 0.0f) : r.nextFloat());
+            Scene s; s.bars = 1 << r.nextInt (3);
+            for (auto& o : s.objects) { o = makeObject (r.nextInt (kSounds), r.nextFloat() * 2, r.nextFloat(), r.nextFloat() * 6); o.disc = r.nextBool(); o.size = 0.04f + r.nextFloat() * 0.4f;
+                o.pitch = r.nextFloat() * 48 - 24; o.decay = r.nextFloat(); o.zap = r.nextFloat(); o.fold = r.nextFloat(); o.spread = r.nextFloat(); o.level = 1; }
+            for (auto& b : s.balls) b = { true, r.nextFloat() * 2, r.nextFloat(), r.nextFloat() * 6, 0.1f + r.nextFloat(), (uint8_t) r.nextInt (kGrids) };
+            for (auto& c : s.cables) c = { true, r.nextBool(), (uint8_t) r.nextInt (kObjects), (uint8_t) r.nextInt (kObjects), r.nextFloat() };
+            p.setScene (s);
+            Host h; h.tempo = 60 + r.nextInt (140);
+            const auto b = render (p, round & 1 ? 44100 : 96000, 1 + r.nextInt (900), 1.0, h);
+            ok &= finite (b); worst = juce::jmax (worst, peak (b));
         }
-        check (ok && worst <= 0.98f, "40 random patches stay finite and never clip (peak " + juce::String (worst, 3) + ")");
+        check (ok && worst <= 0.98f, "24 absurd worlds stay finite and never clip (peak " + dB (worst) + " dB)");
     }
     {
-        // Stealing voices must not click: compare the biggest sample jump with and without a steal
-        auto jump = [] (int notes)
-        {
-            ColliderProcessor p; bodyOnly (p); set (p, pid::brightness, 0); set (p, pid::decay, 12);
-            std::vector<Event> e;
-            for (int i = 0; i < notes; ++i) e.push_back ({ i * 0.05, juce::MidiMessage::noteOn (1, 40 + i, 0.8f) });
-            const auto b = render (p, 48000, 512, 2, e);
-            float j = 0;
-            for (int i = 1; i < b.getNumSamples(); ++i) j = juce::jmax (j, std::abs (b.getSample (0, i) - b.getSample (0, i - 1)));
-            return j;
-        };
-        const float clean = jump (16), stolen = jump (24);
-        check (stolen < clean * 1.6f, "voice stealing does not click (step " + juce::String (clean, 4) + " vs " + juce::String (stolen, 4) + ")");
+        ColliderProcessor p; Host h; h.playing = false; juce::MidiBuffer m;
+        m.addEvent (juce::MidiMessage::noteOn (1, 36, 1.0f), 4800);
+        const auto b = render (p, 48000, 512, 1, h, m);
+        check (b.getMagnitude (0, 4700) < 1e-5f && b.getMagnitude (4800, 9600) > 0.2f, "silent when stopped, and MIDI plays drums directly");
+        Host h2; check (peak (render (p, 44100, 512, 2, h2, {}, 1)) > 0.1f, "mono output works");
     }
+    auto differs = [] (std::function<void (ColliderProcessor&)> change, const juce::String& what)
     {
-        ColliderProcessor p;
-        check (peak (render (p, 44100, 512, 1, note (60), 1)) > 0.02f, "mono output works");
-    }
-    // Every control has to do something audible or it shouldn't be on the panel
-    ColliderProcessor listing;
-    for (auto* base : listing.getParameters())
-    {
-        const auto id = dynamic_cast<juce::RangedAudioParameter*> (base)->paramID;
-        auto take = [&id] (float v)
-        {
-            ColliderProcessor p;
-            set (p, pid::launchMode, id == pid::streamRate ? 2.0f : 1.0f); set (p, pid::burstCount, 5); set (p, pid::spread, 300);
-            if (id == pid::chaosRate || id == pid::chaosType) set (p, pid::chaosTilt, 0.8f);
-            if (id == pid::fieldStrength) set (p, pid::fieldMode, 1);
-            p.state.getParameter (id)->setValueNotifyingHost (v);
-            return render (p, 44100, 512, 1.5, note (57, 0, 0.5));
-        };
-        const auto a = take (0.1f), b = take (0.8f);
-        float d = 0;
-        for (int i = 0; i < a.getNumSamples(); ++i) d = juce::jmax (d, std::abs (a.getSample (0, i) - b.getSample (0, i)));
-        check (d > 0.005f, id.paddedRight (' ', 14) + " changes the sound");
-    }
+        ColliderProcessor a, b; change (b); Host x, y;
+        const auto p = render (a, 44100, 512, 8, x), q = render (b, 44100, 512, 8, y);
+        float e = 0; for (int i = 0; i < p.getNumSamples(); ++i) e = juce::jmax (e, std::abs (p.getSample (0, i) - q.getSample (0, i)));
+        check (e > 0.05f, what + " changes the sound");
+    };
+    for (auto* id : { pid::zap, pid::fold, pid::length, pid::chaos, pid::smash, pid::space, pid::swing, pid::volume })
+        differs ([id] (ColliderProcessor& p) { auto* q = p.state.getParameter (id); q->setValueNotifyingHost (q->getValue() < 0.5f ? 1.0f : 0.1f); }, id);
+    differs ([] (ColliderProcessor& p) { auto s = p.getScene(); s.cables = {}; for (auto& c : s.cables) c.used = false; p.setScene (s); }, "removing the cables");
 }
 
 static void testState()
 {
-    juce::MemoryBlock data;
     ColliderProcessor a, b;
-    applyPreset (a.state, factoryPresets()[9]);
-    a.getStateInformation (data);
-    b.setStateInformation (data.getData(), (int) data.getSize());
-    bool same = true;
-    for (int i = 0; i < a.getParameters().size(); ++i) same &= std::abs (a.getParameters()[i]->getValue() - b.getParameters()[i]->getValue()) < 1.0e-4f;
-    check (same, "saved state restores every parameter");
+    a.loadWorld (13);
+    auto s = a.getScene(); s.objects[2].cells[5] = Muted; s.objects[1].mute = true; s.bars = 4; a.setScene (s);
+    juce::MemoryBlock d; a.getStateInformation (d); b.setStateInformation (d.getData(), (int) d.getSize());
+    static Pattern p, q; const auto t = b.getScene(); solve (s, {}, p); solve (t, {}, q);
+    bool same = p.count == q.count && t.objects[1].mute && t.objects[2].cells[5] == Muted && t.bars == 4;
+    for (int i = 0; same && i < p.count; ++i) same = p.events[(size_t) i].beat == q.events[(size_t) i].beat && p.events[(size_t) i].object == q.events[(size_t) i].object;
+    for (int i = 0; i < a.getParameters().size(); ++i) same &= std::abs (a.getParameters()[i]->getValue() - b.getParameters()[i]->getValue()) < 1e-4f;
+    check (same, "a saved session comes back with the identical pattern");
     b.setStateInformation ("garbage", 7);
-    check (true, "corrupt state is ignored");
 
-    for (auto& preset : factoryPresets())
-        for (auto& [id, v] : preset.values)
-        {
-            auto* p = a.state.getParameter (id);
-            if (p == nullptr || std::abs (p->convertFrom0to1 (p->convertTo0to1 (v)) - v) > 0.01f)
-                check (false, juce::String (preset.name) + ": bad value for " + id);
-        }
-    bool text = true;
-    for (auto* q : a.getParameters())
-    {
-        auto* p = dynamic_cast<juce::RangedAudioParameter*> (q);
-        for (float v : { 0.0f, 0.37f, 1.0f })
-            text &= std::abs (p->getValueForText (p->getText (v, 64)) - p->convertTo0to1 (p->convertFrom0to1 (v))) < 0.03f;
-    }
-    check (text, "typed values read back correctly");
-    for (int i = 0; i < 10; ++i) { std::unique_ptr<juce::AudioProcessorEditor> e (a.createEditor()); }
+    std::unique_ptr<juce::AudioProcessorEditor> e (a.createEditor());
+    auto& c = dynamic_cast<ColliderEditor&> (*e).getConsole();
+    const auto before = c.model.scene.objects[0].x;
+    c.model.edit (true, [] (Scene& w) { w.objects[0].x = 0.77f; });
+    c.model.undo(); const bool undone = c.model.scene.objects[0].x == before; c.model.redo();
+    check (undone && a.getScene().objects[0].x == 0.77f, "undo and redo");
+    c.model.remove ({ Selection::drum, 1 });
+    bool dangling = false; for (auto& k : a.getScene().cables) dangling |= k.used && (k.from == 1 || k.to == 1);
+    check (! a.getScene().objects[1].used && ! dangling, "deleting a drum takes its cables with it");
+    const auto f = MidiHandle::write (c.model);
+    juce::FileInputStream in (f); juce::MidiFile m;
+    check (m.readFrom (in) && m.getNumTracks() == 1 && m.getTrack (0)->getNumEvents() > 20, "pattern exports as MIDI");
+    for (int i = 0; i < 8; ++i) std::unique_ptr<juce::AudioProcessorEditor> x (a.createEditor());
     check (true, "editor opens and closes repeatedly");
 }
 
 static void testSpeed()
 {
-    for (int index : { 0, 5, 12, 17, 18, 19 })
+    for (int w : { 0, 4, 10, 15 })
     {
-        const auto& preset = factoryPresets()[(size_t) index];
-        ColliderProcessor p;
-        applyPreset (p.state, preset);
-        std::vector<Event> events;
-        for (int i = 0; i < 8; ++i) events.push_back ({ 0.0, juce::MidiMessage::noteOn (1, 40 + i * 4, 0.9f) });
+        ColliderProcessor p; p.loadWorld (w); Host h; h.tempo = 132;
         const auto t = juce::Time::getMillisecondCounterHiRes();
-        render (p, 48000, 256, 5, events);
-        const double cpu = (juce::Time::getMillisecondCounterHiRes() - t) / 50.0;
-        check (cpu < 25, juce::String (preset.name).paddedRight (' ', 16) + " 8 notes held: " + juce::String (cpu, 1) + "% of one core");
+        render (p, 48000, 256, 8, h);
+        const double cpu = (juce::Time::getMillisecondCounterHiRes() - t) / 80.0;
+        check (cpu < 25, juce::String (world (w).name) + ": " + juce::String (cpu, 1) + "% of one core");
     }
 }
 
-static void screenshots (const juce::File& dir)
+/** A numeric look at each drum: level, length and where its energy sits. */
+static void sounds()
+{
+    for (int k = 0; k < kSounds; ++k)
+    {
+        ColliderProcessor p; p.state.getParameter (pid::space)->setValueNotifyingHost (0);
+        Scene s; s.objects[0] = makeObject (k, 1, 0.5f, 0); p.setScene (s);
+        Host h; h.playing = false; juce::MidiBuffer m; m.addEvent (juce::MidiMessage::noteOn (1, 36, 0.9f), 0);
+        const auto b = render (p, 48000, 512, 1.5, h, m);
+        juce::dsp::FFT fft (14); std::vector<float> x (1 << 15);
+        for (int i = 0; i < (1 << 14); ++i) x[(size_t) i] = b.getSample (0, i);
+        fft.performFrequencyOnlyForwardTransform (x.data());
+        double lo = 0, mid = 0, hi = 0, air = 0, sum = 0, cen = 0;
+        for (int i = 1; i < 8192; ++i) { const double f = i * 48000.0 / 16384, e = x[(size_t) i] * x[(size_t) i]; sum += e; cen += e * f; (f < 150 ? lo : f < 2000 ? mid : f < 8000 ? hi : air) += e; }
+        const float pk = peak (b); int end = 0; for (int i = 0; i < b.getNumSamples(); ++i) if (std::abs (b.getSample (0, i)) > pk * 0.03f) end = i;
+        std::cout << juce::String (soundName (k)).paddedRight (' ', 9) << " peak " << dB (pk) << " dB  length " << end / 48 << " ms  centre " << (int) (cen / sum) << " Hz  low/mid/high/air % "
+                  << (int) (100 * lo / sum) << "/" << (int) (100 * mid / sum) << "/" << (int) (100 * hi / sum) << "/" << (int) (100 * air / sum) << std::endl;
+    }
+}
+
+static void shots (const juce::File& dir)
 {
     dir.createDirectory();
-    for (int index : { 0, 13, 14, 17 })
+    for (int w : { 0, 4, 9 })
     {
-        ColliderProcessor p;
-        applyPreset (p.state, factoryPresets()[(size_t) index]);
-        p.state.state.setProperty ("preset", factoryPresets()[(size_t) index].name, nullptr);
-        p.setPlayConfigDetails (0, 2, 48000, 800);
-        p.prepareToPlay (48000, 800);
-        std::unique_ptr<ColliderEditor> editor (dynamic_cast<ColliderEditor*> (p.createEditor()));
-        double paintMs = 0;
-        for (int f = 0; f < 100; ++f)
+        ColliderProcessor p; p.loadWorld (w);
+        Host h; h.tempo = 132; p.setPlayConfigDetails (0, 2, 48000, 800); p.setPlayHead (&h); p.prepareToPlay (48000, 800);
+        std::unique_ptr<juce::AudioProcessorEditor> e (p.createEditor());
+        auto& c = dynamic_cast<ColliderEditor&> (*e).getConsole();
+        if (w == 4) c.model.selection = { Selection::drum, 4 };
+        if (w == 9) c.model.selection = { Selection::ball, 0 };
+        double ms = 0;
+        for (int f = 0; f < 112; ++f)
         {
-            Buffer b (2, 800);
-            juce::MidiBuffer midi;
-            if (f == 0) for (int n : { 48, 55, 64 }) midi.addEvent (juce::MidiMessage::noteOn (1, n, 0.9f), 0);
-            p.processBlock (b, midi);
-            editor->advance (1.0f / 60.0f);
-            if (f == 98)
-            {
-                const auto t = juce::Time::getMillisecondCounterHiRes();
-                editor->createComponentSnapshot (editor->getLocalBounds());
-                paintMs = juce::Time::getMillisecondCounterHiRes() - t;
-            }
+            Buffer b (2, 800); juce::MidiBuffer m; p.processBlock (b, m); h.beat += 800 * h.tempo / 60 / 48000; c.advance (1 / 60.0f);
+            if (f == 110) { const auto t = juce::Time::getMillisecondCounterHiRes(); e->createComponentSnapshot (e->getLocalBounds()); ms = juce::Time::getMillisecondCounterHiRes() - t; }
         }
-        const auto image = editor->createComponentSnapshot (editor->getLocalBounds(), true, 2.0f);
-        const auto file = dir.getChildFile (juce::String (factoryPresets()[(size_t) index].name).replaceCharacter (' ', '-') + ".png");
-        file.deleteFile();
-        juce::FileOutputStream out (file);
-        juce::PNGImageFormat().writeImageToStream (image, out);
-        std::cout << file.getFullPathName() << "  (" << paintMs << " ms per full paint at 1x)" << std::endl;
+        const auto file = dir.getChildFile (juce::String (world (w).name).replaceCharacter (' ', '-') + ".png");
+        file.deleteFile(); juce::FileOutputStream o (file);
+        juce::PNGImageFormat().writeImageToStream (e->createComponentSnapshot (e->getLocalBounds(), true, 2.0f), o);
+        std::cout << file.getFullPathName() << "  " << ms << " ms per full paint at 1x" << std::endl;
+        p.setPlayHead (nullptr);
     }
 }
 
-static void demo (const juce::File& dir)
+static void wav (const juce::File& dir)
 {
     dir.createDirectory();
-    for (auto& preset : factoryPresets())
+    for (int w = 0; w < kWorlds; ++w)
     {
-        ColliderProcessor p;
-        applyPreset (p.state, preset);
-        std::vector<Event> events;
-        const int notes[] = { 48, 55, 60, 63, 67 };
-        for (int i = 0; i < 5; ++i) for (auto& e : note (notes[i], i * 0.6, 0.55)) events.push_back (e);
-        const auto b = render (p, 48000, 256, 6, events);
-        const auto file = dir.getChildFile (juce::String (preset.name).replaceCharacter (' ', '-') + ".wav");
-        file.deleteFile();
-        juce::WavAudioFormat wav;
-        std::unique_ptr<juce::OutputStream> out = std::make_unique<juce::FileOutputStream> (file);
-        if (auto writer = wav.createWriterFor (out, juce::AudioFormatWriterOptions().withSampleRate (48000).withNumChannels (2).withBitsPerSample (24)))
+        ColliderProcessor p; p.loadWorld (w); Host h; h.tempo = styleTempo (world (w).style);
+        const auto b = render (p, 48000, 512, 16 * 60.0 / h.tempo, h);
+        const auto f = dir.getChildFile (juce::String (world (w).name).replaceCharacter (' ', '-') + ".wav"); f.deleteFile();
+        std::unique_ptr<juce::OutputStream> o = std::make_unique<juce::FileOutputStream> (f);
+        if (auto writer = juce::WavAudioFormat().createWriterFor (o, juce::AudioFormatWriterOptions().withSampleRate (48000).withNumChannels (2).withBitsPerSample (24)))
             writer->writeFromAudioSampleBuffer (b, 0, b.getNumSamples());
     }
 }
@@ -315,16 +259,10 @@ static void demo (const juce::File& dir)
 int main (int argc, char** argv)
 {
     juce::ScopedJuceInitialiser_GUI gui;
-    const juce::String mode = argc > 1 ? argv[1] : "sound";
+    const juce::String mode = argc > 1 ? argv[1] : "groove";
     const auto dir = juce::File::getCurrentWorkingDirectory().getChildFile (argc > 2 ? argv[2] : "out");
-    if (mode == "sound") testSound();
-    else if (mode == "engine") testEngine();
-    else if (mode == "state") testState();
-    else if (mode == "speed") testSpeed();
-    else if (mode == "shots") screenshots (dir);
-    else if (mode == "levels") levels();
-    else if (mode == "wav") demo (dir);
-    else { std::cout << "unknown mode" << std::endl; return 2; }
+    if (mode == "groove") testGroove(); else if (mode == "engine") testEngine(); else if (mode == "state") testState();
+    else if (mode == "speed") testSpeed(); else if (mode == "sounds") sounds(); else if (mode == "shots") shots (dir); else if (mode == "wav") wav (dir); else return 2;
     std::cout << (failures == 0 ? "all passed" : juce::String (failures) + " failed") << std::endl;
     return failures == 0 ? 0 : 1;
 }

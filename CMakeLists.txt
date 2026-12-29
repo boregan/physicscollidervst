@@ -5,7 +5,7 @@ if(APPLE)
 endif()
 
 # JUCE contains C sources, so C must be enabled as well as C++
-project(TheCollider VERSION 1.0.0 LANGUAGES C CXX)
+project(TheCollider VERSION 2.0.0 LANGUAGES C CXX)
 
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
@@ -44,7 +44,7 @@ juce_add_plugin(TheCollider
     FORMATS ${COLLIDER_FORMATS}
     IS_SYNTH TRUE
     NEEDS_MIDI_INPUT TRUE
-    VST3_CATEGORIES Instrument Synth
+    VST3_CATEGORIES Instrument Drum Synth
     AU_MAIN_TYPE kAudioUnitType_MusicDevice
     COPY_PLUGIN_AFTER_BUILD ${COLLIDER_INSTALL_AFTER_BUILD})
 
@@ -54,14 +54,14 @@ juce_add_binary_data(ColliderAssets NAMESPACE Assets SOURCES
     assets/BarlowCondensed-Bold.ttf)
 
 target_sources(TheCollider PRIVATE
-    src/Parameters.cpp
     src/PluginProcessor.cpp
-    src/Presets.cpp
     src/engine/Engine.cpp
-    src/ui/Chamber.cpp
+    src/engine/Groove.cpp
+    src/engine/Scene.cpp
     src/ui/Controls.cpp
-    src/ui/Displays.cpp
-    src/ui/Editor.cpp)
+    src/ui/Editor.cpp
+    src/ui/Panels.cpp
+    src/ui/Stage.cpp)
 
 target_include_directories(TheCollider PUBLIC src)
 
@@ -76,6 +76,7 @@ target_link_libraries(TheCollider
     PRIVATE
         ColliderAssets
         juce::juce_audio_utils
+        juce::juce_dsp
         juce::juce_gui_basics
     PUBLIC
         juce::juce_recommended_config_flags)
@@ -87,7 +88,7 @@ if(COLLIDER_BUILD_TESTS)
     target_include_directories(ColliderTests PRIVATE $<TARGET_PROPERTY:TheCollider,INCLUDE_DIRECTORIES>)
     target_compile_definitions(ColliderTests PRIVATE $<TARGET_PROPERTY:TheCollider,COMPILE_DEFINITIONS>)
     enable_testing()
-    foreach(group sound engine state speed)
+    foreach(group groove engine state speed)
         add_test(NAME ${group} COMMAND ColliderTests ${group})
     endforeach()
 endif()

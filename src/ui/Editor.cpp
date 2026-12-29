@@ -1,252 +1,206 @@
 #include "Editor.h"
 
 using namespace juce;
-using namespace theme;
 
-static const Identifier presetProperty ("preset"), widthProperty ("editorWidth");
+File MidiHandle::write (const Model& m)
+{
+    MidiMessageSequence track;
+    const float swing = m.processor.controls().swing;
+    for (int i = 0; i < m.pattern.count; ++i)
+    {
+        const auto& e = m.pattern.events[(size_t) i];
+        if (m.scene.objects[e.object].mute) continue;
+        const double at = collider::swung (e.beat, swing) * 960.0;
+        track.addEvent (MidiMessage::noteOn (1, 36 + e.object, jlimit (0.05f, 1.0f, e.velocity)), at);
+        track.addEvent (MidiMessage::noteOff (1, 36 + e.object), at + 55.0);
+    }
+    track.updateMatchedPairs();
+    MidiFile file;
+    file.setTicksPerQuarterNote (960);
+    file.addTrack (track);
+    const auto f = File::getSpecialLocation (File::tempDirectory).getChildFile ("Collider pattern.mid");
+    f.deleteFile();
+    FileOutputStream out (f);
+    if (out.openedOk()) file.writeTo (out);
+    return f;
+}
 
+void MidiHandle::mouseDrag (const MouseEvent& e)
+{
+    if (dragging || e.getDistanceFromDragStart() < 5) return;
+    dragging = true;
+    DragAndDropContainer::performExternalDragDropOfFiles ({ write (model).getFullPathName() }, false, this, [safe = SafePointer<MidiHandle> (this)] { if (safe != nullptr) safe->dragging = false; });
+}
+
+void MidiHandle::paint (Graphics& g)
+{
+    const auto a = getLocalBounds().toFloat().reduced (0.5f);
+    g.setColour (theme::track);
+    const float dash[] = { 4, 3 };
+    Path p, d; p.addRoundedRectangle (a, 4);
+    PathStrokeType (1.2f).createDashedStroke (d, p, dash, 2);
+    g.fillPath (d);
+    g.setColour (isMouseOver() ? theme::volt : theme::text); g.setFont (theme::font (16, theme::semibold));
+    g.drawText ("Drag MIDI", a, Justification::centred, false);
+}
+
+//==============================================================================
 Console::Console (ColliderProcessor& p)
-    : processor (p), state (p.state), chamber (state, [&p] (bool down) { p.auditionNote (down); }),
-      launchMode (state, pid::launchMode, Launch), fieldMode (state, pid::fieldMode, Forces), chaosType (state, pid::chaosType, theme::Smear),
-      gate (state, pid::gate, "Stop on release", Launch), collide (state, pid::collide, "Particles collide", Launch),
-      core (state, pid::coreMaterial, "Particles"), gravity (state), modes (state), zap (state)
+    : model (p), processor (p), swing (p.state, pid::swing, "Swing"), tempo (p.state, pid::tempo, "Tempo"), volume (p.state, pid::volume, "Vol")
 {
     setOpaque (true);
-    frame.data = &p.telemetry();
-    frame.hits.reserve (collider::Telemetry::hitSize);
-
-    knob (pid::burstCount, "Count", Launch);    knob (pid::streamRate, "Rate", Launch);
-    knob (pid::speed, "Speed", Launch);         knob (pid::angle, "Angle", Launch);
-    knob (pid::spread, "Spread", Launch);       knob (pid::mass, "Mass", Launch);
-    knob (pid::elasticity, "Bounce", Launch);   knob (pid::lifetime, "Life", Launch);
-    knob (pid::size, "Chamber", Forces);        knob (pid::fieldStrength, "Field", Forces);
-    knob (pid::charge, "Charge", Forces);       knob (pid::chaosTilt, "Chaos tilt", Forces);
-    knob (pid::modeCount, "Modes", Body);       knob (pid::warp, "Warp", Body);
-    knob (pid::strikePos, "Strike", Body);      knob (pid::decay, "Decay", Body);
-    knob (pid::brightness, "Bright", Body);     knob (pid::bodyZap, "Body / Zap", Body);
-    knob (pid::fmDepth, "FM", theme::Zap);      knob (pid::fmRatio, "Ratio", theme::Zap);
-    knob (pid::zapTime, "Time", theme::Zap);    knob (pid::zapDrop, "Drop", theme::Zap);
-    knob (pid::smearMix, "Mix", theme::Smear);  knob (pid::space, "Space", theme::Smear);
-    knob (pid::atmosphere, "Air", theme::Smear); knob (pid::entropy, "Entropy", theme::Smear);
-    knob (pid::chaosRate, "Rate", theme::Smear);
-    knob (pid::drive, "Drive", Out);            knob (pid::width, "Width", Out);
-    knob (pid::volume, "Volume", Out);
-
-    for (Component* c : std::initializer_list<Component*> { &chamber, &launchMode, &fieldMode, &chaosType, &gate, &collide, &core, &gravity,
-                                                            &modes, &zap, &attractor, &scope, &previous, &next, &presetName, &mutateButton })
-        addAndMakeVisible (c);
-    for (Animated* a : std::initializer_list<Animated*> { &chamber, &launchMode, &fieldMode, &chaosType, &gate, &collide, &gravity,
-                                                          &modes, &zap, &attractor, &scope })
-        animated.push_back (a);
-
-    previous.setTitle ("Previous preset");
-    next.setTitle ("Next preset");
-    mutateButton.setTooltip ("Nudge the current sound somewhere new");
-    const int n = (int) factoryPresets().size();
-    previous.onClick = [this, n] { loadPreset ((presetIndex + n - 1) % n); };
-    next.onClick = [this, n] { loadPreset ((presetIndex + 1) % n); };
-    presetName.onClick = [this] { showPresetMenu(); };
-    mutateButton.onClick = [this]
+    struct M { const char *id, *name, *tip; Colour c; };
+    for (auto& m : { M { pid::zap, "Zap", "How far every sound swoops as it lands", theme::sound (collider::Zap) },
+                     M { pid::fold, "Fold", "Wavefolding: from clean sine to crackle", theme::sound (collider::Glitch) },
+                     M { pid::length, "Length", "Tight clicks to long tails", theme::sound (collider::Bleep) },
+                     M { pid::chaos, "Chaos", "Balls launch a little differently every loop", theme::sound (collider::Boom) },
+                     M { pid::smash, "Smash", "Shatters hits into rolls. Automate it for fills", theme::sound (collider::Crack) },
+                     M { pid::space, "Space", "Echo and smear, ducked by the kick", theme::sound (collider::Spray) } })
     {
-        mutate (state, random);
-        const auto name = state.state.getProperty (presetProperty, "First Contact").toString();
-        setPresetName (name.endsWith (" *") ? name : name + " *");
+        auto* d = macros.add (new ParamDial (p.state, m.id, m.name, m.c, true));
+        d->setTooltip (m.tip);
+        addAndMakeVisible (d);
+    }
+
+    for (Component* c : std::initializer_list<Component*> { &stage, &timeline, &inspector, &play, &previous, &next, &world, &style, &fresh, &varied, &undo, &redo, &bars, &swing, &tempo, &volume, &midi })
+        addAndMakeVisible (c);
+
+    play.onClick = [this] { processor.run.store (! processor.run.load()); };
+    previous.onClick = [this] { loadWorld ((worldIndex + collider::kWorlds - 1) % collider::kWorlds); };
+    next.onClick = [this] { loadWorld ((worldIndex + 1) % collider::kWorlds); };
+    world.onClick = [this] { worldMenu(); };
+    style.onClick = [this] { styleMenu(); };
+    fresh.setTooltip ("Search for a new world whose collisions groove");
+    fresh.onClick = [this]
+    {
+        const auto s = collider::generate (styleIndex, (uint32_t) random.nextInt (1 << 24) + 1000u, model.scene.bars);
+        model.edit (true, [&s] (collider::Scene& w) { w = s; });
+        model.selection = {};
+        setName ("Untitled", styleIndex);
     };
-    setPresetName (state.state.getProperty (presetProperty, "First Contact").toString());
+    varied.setTooltip ("Same drums, new angles");
+    varied.onClick = [this]
+    {
+        const auto s = collider::vary (model.scene, (uint32_t) random.nextInt());
+        model.edit (true, [&s] (collider::Scene& w) { w = s; });
+    };
+    undo.onClick = [this] { model.undo(); };
+    redo.onClick = [this] { model.redo(); };
+    bars.onPick = [this] (int i) { model.edit (true, [i] (collider::Scene& s) { s.bars = 1 << i; }); };
+    for (auto* b : { &previous, &next, &undo, &redo }) b->setTitle (b == &previous ? "Previous world" : b == &next ? "Next world" : b->getName());
+    setName (p.state.state.getProperty ("world", "Untitled").toString(), p.state.state.getProperty ("style", 0));
     setSize (designWidth, designHeight);
 }
 
-Knob& Console::knob (const char* id, const String& label, int section)
+void Console::setName (const String& n, int s)
 {
-    auto* k = knobs.add (new Knob (state, id, label, section));
-    animated.push_back (k);
-    addAndMakeVisible (k);
-    return *k;
+    processor.state.state.setProperty ("world", n, nullptr);
+    processor.state.state.setProperty ("style", s, nullptr);
+    world.setName (n); world.repaint();
+    styleIndex = jlimit (0, collider::kStyles - 1, s);
+    style.setName (collider::styleName (styleIndex)); style.repaint();
+    for (int i = 0; i < collider::kWorlds; ++i) if (n == collider::world (i).name) worldIndex = i;
 }
 
-void Console::setPresetName (const String& name)
+void Console::loadWorld (int i)
 {
-    state.state.setProperty (presetProperty, name, nullptr);
-    presetName.setName (name);
-    presetName.setTitle ("Preset: " + name);
-    presetName.repaint();
-    const auto base = name.upToLastOccurrenceOf (" *", false, false);
-    const auto& all = factoryPresets();
-    for (int i = 0; i < (int) all.size(); ++i)
-        if (base == all[(size_t) i].name) presetIndex = i;
+    model.selection = {};
+    model.edit (true, [] (collider::Scene&) {});       // so undo brings the old world back
+    processor.loadWorld (i);
+    setName (collider::world (i).name, collider::world (i).style);
 }
 
-void Console::loadPreset (int index)
-{
-    applyPreset (state, factoryPresets()[(size_t) index]);
-    setPresetName (factoryPresets()[(size_t) index].name);
-}
-
-void Console::showPresetMenu()
+void Console::worldMenu()
 {
     PopupMenu menu;
     menu.setLookAndFeel (&getLookAndFeel());
-    const auto& all = factoryPresets();
-    String category;
-    for (int i = 0; i < (int) all.size(); ++i)
+    int last = -1;
+    for (int i = 0; i < collider::kWorlds; ++i)
     {
-        if (category != all[(size_t) i].category) menu.addSectionHeader (category = all[(size_t) i].category);
-        menu.addItem (i + 1, all[(size_t) i].name, true, i == presetIndex);
+        const auto& w = collider::world (i);
+        if (w.style != last) menu.addSectionHeader (collider::styleName (last = w.style));
+        menu.addItem (i + 1, w.name, true, world.getName() == w.name);
     }
-    menu.showMenuAsync (PopupMenu::Options().withTargetComponent (presetName),
-                        [safe = SafePointer<Console> (this)] (int r) { if (r > 0 && safe != nullptr) safe->loadPreset (r - 1); });
+    menu.showMenuAsync (PopupMenu::Options().withTargetComponent (world), [safe = SafePointer<Console> (this)] (int r) { if (r > 0 && safe != nullptr) safe->loadWorld (r - 1); });
 }
 
-Rectangle<int> Console::sectionArea (int s)
+void Console::styleMenu()
 {
-    switch (s)
-    {
-        case Launch:       return { 12, 56, 320, 296 };
-        case Forces:       return { 12, 362, 320, 206 };
-        case Body:         return { 848, 56, 320, 296 };
-        case theme::Zap:   return { 848, 362, 320, 206 };
-        case theme::Smear: return { 12, 578, 660, 162 };
-        default:           return { 682, 578, 486, 162 };
-    }
+    PopupMenu menu;
+    menu.setLookAndFeel (&getLookAndFeel());
+    for (int i = 0; i < collider::kStyles; ++i) menu.addItem (i + 1, collider::styleName (i), true, i == styleIndex);
+    menu.showMenuAsync (PopupMenu::Options().withTargetComponent (style), [safe = SafePointer<Console> (this)] (int r)
+        { if (r > 0 && safe != nullptr) safe->setName (safe->world.getName(), r - 1); });
 }
 
 void Console::resized()
 {
-    auto inner = [] (int s) { return sectionArea (s).reduced (12, 0).withTrimmedTop (32).withTrimmedBottom (8); };
-    int k = 0;
-    auto row = [&] (Rectangle<int> r, int count)
-    {
-        const int w = r.getWidth() / count;
-        for (int i = 0; i < count; ++i) knobs[k++]->setBounds (r.removeFromLeft (w).reduced (2, 0));
-    };
+    auto h = Rectangle<int> (12, 10, designWidth - 24, 34);
+    h.removeFromLeft (128);
+    auto put = [&h] (Component& c, int w, int gap = 6) { c.setBounds (h.removeFromLeft (w)); h.removeFromLeft (gap); };
+    put (play, 46, 14);
+    put (previous, 28, 3); put (world, 140, 3); put (next, 28, 14);
+    put (style, 80, 3); put (fresh, 92, 3); put (varied, 58, 14);
+    put (undo, 32, 3); put (redo, 32, 14);
+    put (swing, 98, 4); put (tempo, 98, 4); put (volume, 88, 0);
+    midi.setBounds (h.removeFromRight (94));
 
-    chamber.setBounds (340, 56, 500, 512);
-
-    auto a = inner (Launch);
-    launchMode.setBounds (a.removeFromTop (28));
-    a.removeFromTop (10);
-    row (a.removeFromTop (86), 4);
-    a.removeFromTop (8);
-    row (a.removeFromTop (86), 4);
-    a.removeFromTop (8);
-    a = a.removeFromTop (22);
-    collide.setBounds (a.removeFromLeft (a.getWidth() / 2));
-    gate.setBounds (a);
-
-    a = inner (Forces);
-    fieldMode.setBounds (a.removeFromTop (28));
-    a.removeFromTop (8);
-    gravity.setBounds (a.removeFromLeft (130).withHeight (130));
-    a.removeFromLeft (10);
-    row (a.removeFromTop (65), 2);
-    row (a.removeFromTop (65), 2);
-
-    a = inner (Body);
-    modes.setBounds (a.removeFromTop (72));
-    a.removeFromTop (10);
-    row (a.removeFromTop (80), 4);
-    a.removeFromTop (8);
-    a = a.removeFromTop (80);
-    row (a.removeFromLeft (a.getWidth() / 2), 2);
-    core.setBounds (a.reduced (16, 14));
-
-    a = inner (theme::Zap);
-    zap.setBounds (a.removeFromTop (76));
-    a.removeFromTop (8);
-    row (a, 4);
-
-    a = inner (theme::Smear);
-    attractor.setBounds (a.removeFromLeft (170));
-    a.removeFromLeft (14);
-    chaosType.setBounds (a.removeFromTop (28));
-    a.removeFromTop (8);
-    row (a, 5);
-
-    a = inner (Out);
-    row (a.removeFromRight (234).reduced (0, 18), 3);
-    a.removeFromRight (10);
-    scope.setBounds (a);
-
-    previous.setBounds (430, 13, 30, 30);
-    presetName.setBounds (464, 13, 200, 30);
-    next.setBounds (668, 13, 30, 30);
-    mutateButton.setBounds (712, 13, 78, 30);
+    stage.setBounds (12, 54, 908, 454);
+    inspector.setBounds (930, 54, 258, 454);
+    bars.setBounds (802, 518, 118, 26);
+    timeline.setBounds (12, 550, 908, 202);
+    for (int i = 0; i < 6; ++i) macros[i]->setBounds (930 + (i % 3) * 86, 522 + (i / 3) * 116, 86, 112);
 }
 
 void Console::advance (float dt)
 {
-    frame.dt = dt;
-    frame.t += dt;
-    frame.hits.clear();
-    collider::HitEvent h;
-    float hit = 0;
-    while (frame.data->pop (h)) { frame.hits.push_back (h); hit = jmax (hit, h.force); }
+    model.refresh (dt);
+    stage.tick();
+    inspector.tick();
+    timeline.repaint();
 
-    const float peak = jmax (frame.data->peakL.load(), frame.data->peakR.load());
-    const int particles = frame.data->particles.load(), voices = frame.data->voices.load();
-    auto follow = [&] (int s, float target)
+    const bool host = processor.hostPlaying.load();
+    play.setToggleState (model.playing, dontSendNotification);
+    play.setEnabled (! host);
+    undo.setEnabled (model.canUndo());
+    redo.setEnabled (model.canRedo());
+    bars.set (model.scene.bars == 4 ? 2 : model.scene.bars - 1);
+    const auto t = processor.hasHostTempo.load() ? String (processor.bpm.load(), 1) : String();
+    if (t != tempo.overrideText) { tempo.overrideText = t; tempo.setEnabled (t.isEmpty()); tempo.repaint(); }
+
+    float any = 0, kick = 0;
+    for (int i = 0; i < collider::kObjects; ++i)
     {
-        auto& e = frame.energy[(size_t) s];
-        target = jlimit (0.0f, 1.0f, target);
-        e = target > e ? target : e + (target - e) * jmin (1.0f, dt * 5.0f);
-        if (e < 0.005f) e = 0;
-    };
-    follow (Launch, jmax (hit * 0.5f, particles > 0 ? 0.25f + (float) particles / 64.0f : 0.0f));
-    follow (Forces, particles > 0 ? 0.2f + 0.6f * std::hypot (frame.data->gx.load(), frame.data->gy.load()) : 0.0f);
-    follow (Body, hit);
-    follow (theme::Zap, frame.data->zapLevel.load());
-    follow (theme::Smear, frame.data->smear.load() * 3.0f);
-    follow (Out, peak);
-
-    for (auto* a : animated) a->tick (frame);
-    repaint (logoArea());
-    if (voices != voiceCount || particles != particleCount) { voiceCount = voices; particleCount = particles; repaint (statusArea()); }
+        any = jmax (any, model.flash[(size_t) i]);
+        if (model.scene.objects[(size_t) i].sound == collider::Boom) kick = jmax (kick, model.flash[(size_t) i]);
+    }
+    for (int i = 0; i < 6; ++i)
+    {
+        const float amount = (float) macros[i]->getValue();
+        const float drive = i == 5 ? jmin (1.0f, processor.telemetry().space.load() * 4.0f) : i == 3 ? kick : any;
+        macros[i]->setHeat (drive * amount, model.time);
+    }
+    repaint (0, 0, 140, 50);
 }
 
 void Console::paint (Graphics& g)
 {
     paintStart = Time::getMillisecondCounterHiRes();
-    g.fillAll (ink);
+    g.fillAll (theme::ink);
+    g.setColour (theme::text); g.setFont (theme::font (26, theme::bold));
+    g.drawText ("Collider", 44, 10, 100, 34, Justification::centredLeft, false);
+    // The mark closes on every beat
+    const float b = model.playing ? model.beat - std::floor (model.beat) : 0.5f + 0.2f * std::sin (model.time);
+    const float gap = 2.0f + 8.0f * std::sin (b * MathConstants<float>::pi);
+    g.setColour (theme::volt); g.fillEllipse (Rectangle<float> (9, 9).withCentre ({ 26.0f - gap, 27.0f }));
+    g.setColour (theme::sound (collider::Crack)); g.fillEllipse (Rectangle<float> (9, 9).withCentre ({ 26.0f + gap, 27.0f }));
 
-    // Mark: two particles on a collision course, quicker when the sound is
-    {
-        const auto c = logoArea().toFloat().getCentre();
-        const float a = frame.t * 1.3f, e = frame.energy[Out];
-        const float r = 13.0f * std::abs (std::cos (a)) + 1.5f;
-        g.setColour (theme::track);
-        g.drawEllipse (logoArea().toFloat().reduced (4), 1.5f);
-        const Point<float> d (std::cos (a * 0.31f) * r, std::sin (a * 0.31f) * r);
-        g.setColour (accent (Launch));
-        g.fillEllipse (Rectangle<float> (9, 9).expanded (e * 2).withCentre (c + d));
-        g.setColour (accent (Body));
-        g.fillEllipse (Rectangle<float> (9, 9).expanded (e * 2).withCentre (c - d));
-    }
-    g.setColour (theme::text);
-    g.setFont (font (27.0f, bold));
-    g.drawText ("The Collider", 62, 8, 200, 40, Justification::centredLeft, false);
-
-    g.setColour (theme::dim);
-    g.setFont (font (16.0f));
-    auto plural = [] (int n, const char* w) { return String (n) + " " + w + (n == 1 ? "" : "s"); };
-    g.drawText (plural (jmax (0, particleCount), "particle") + ",  " + plural (jmax (0, voiceCount), "voice"), statusArea(), Justification::centredRight, false);
-
-    static const char* names[] = { "Launch", "Forces", "Body", "Zap", "Smear", "Output" };
-    for (int s = 0; s < kSections; ++s)
-    {
-        const auto r = sectionArea (s).toFloat();
-        if (! g.getClipBounds().toFloat().intersects (r)) continue;
-        g.setColour (panel);
-        g.fillRoundedRectangle (r, 6);
-        g.setColour (accent (s));
-        g.setFont (font (19.0f, bold));
-        g.drawText (names[s], r.reduced (12, 0).withHeight (32), Justification::centredLeft, false);
-    }
+    g.setColour (theme::dim); g.setFont (theme::font (15));
+    g.drawText ("The pattern your world makes. Click a step to pin or mute it.", 14, 518, 500, 26, Justification::centredLeft, false);
+    g.drawText ("Bars", 760, 518, 36, 26, Justification::centredRight, false);
 }
 
-void Console::paintOverChildren (Graphics&)
-{
-    averagePaint += (Time::getMillisecondCounterHiRes() - paintStart - averagePaint) * 0.1;
-}
+void Console::paintOverChildren (Graphics&) { averagePaint += (Time::getMillisecondCounterHiRes() - paintStart - averagePaint) * 0.1; }
 
 //==============================================================================
 ColliderEditor::ColliderEditor (ColliderProcessor& p)
@@ -254,28 +208,25 @@ ColliderEditor::ColliderEditor (ColliderProcessor& p)
       vblank (this, [this] (double now)
       {
           const double dt = lastTime > 0 ? now - lastTime : 0.0;
-          // 60 fps is plenty, even on a 120 Hz display; on a slow machine leave the host at least half the time
+          // 60 fps is plenty; on a slow machine leave the host at least half the time
           if (lastTime > 0 && dt < jlimit (0.012, 0.05, console.paintMs() * 0.002)) return;
           lastTime = now;
           console.advance ((float) jlimit (0.0, 0.05, dt));
       })
 {
     setLookAndFeel (&look);
-    addAndMakeVisible (console);
     setOpaque (true);
+    addAndMakeVisible (console);
     constexpr double ratio = (double) Console::designWidth / Console::designHeight;
     setResizable (true, true);
     getConstrainer()->setFixedAspectRatio (ratio);
     setResizeLimits (Console::designWidth * 6 / 10, Console::designHeight * 6 / 10, Console::designWidth * 2, Console::designHeight * 2);
-    const int w = jlimit (Console::designWidth * 6 / 10, Console::designWidth * 2,
-                          (int) owner.state.state.getProperty (widthProperty, Console::designWidth));
+    const int w = jlimit (Console::designWidth * 6 / 10, Console::designWidth * 2, (int) p.state.state.getProperty ("editorWidth", Console::designWidth));
     setSize (w, roundToInt (w / ratio));
 }
-
-ColliderEditor::~ColliderEditor() { setLookAndFeel (nullptr); }
 
 void ColliderEditor::resized()
 {
     console.setTransform (AffineTransform::scale ((float) getWidth() / (float) Console::designWidth));
-    owner.state.state.setProperty (widthProperty, getWidth(), nullptr);
+    owner.state.state.setProperty ("editorWidth", getWidth(), nullptr);
 }

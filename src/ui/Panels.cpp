@@ -1,0 +1,298 @@
+#include "Panels.h"
+
+using namespace juce;
+using namespace collider;
+
+std::vector<int> Timeline::rows() const
+{
+    std::vector<int> r;
+    for (int i = 0; i < kObjects; ++i) if (model.scene.objects[(size_t) i].used) r.push_back (i);
+    return r;
+}
+
+void Timeline::applyAt (juce::Point<int> p, bool first)
+{
+    const auto list = rows();
+    if (list.empty()) return;
+    const float h = (float) getHeight() / (float) list.size();
+    const int row = first ? jlimit (0, (int) list.size() - 1, (int) ((float) p.y / h)) : paintRow;
+    if (! isPositiveAndBelow (row, (int) list.size())) return;
+    const int drum = list[(size_t) row], cells = model.scene.cells();
+    if (p.x < labelWidth)
+    {
+        if (first) { model.selection = { Selection::drum, drum }; model.processor.audition (drum); paintRow = -1; }
+        return;
+    }
+    const int cell = jlimit (0, cells - 1, (p.x - labelWidth) * cells / jmax (1, getWidth() - labelWidth));
+    if (! first && cell == lastCell) return;
+    lastCell = cell;
+    const auto now = model.scene.objects[(size_t) drum].cells[(size_t) cell];
+    if (first)
+    {
+        paintRow = row;
+        bool natural = false;
+        for (int i = 0; i < model.pattern.count; ++i)
+        {
+            const auto& e = model.pattern.events[(size_t) i];
+            natural |= e.object == drum && e.source != FromPin && (int) std::floor (e.beat * 4 + 0.5f) % cells == cell;
+        }
+        painting = now != Follow ? Follow : natural ? Muted : Pinned;
+    }
+    if (painting < 0 || now == painting) return;
+    const auto v = (uint8_t) painting;
+    model.edit (first, [=] (Scene& s) { s.objects[(size_t) drum].cells[(size_t) cell] = v; });
+}
+
+void Timeline::mouseDown (const MouseEvent& e) { applyAt (e.getPosition(), true); }
+void Timeline::mouseDrag (const MouseEvent& e) { if (paintRow >= 0) applyAt (e.getPosition(), false); }
+
+void Timeline::paint (Graphics& g)
+{
+    g.fillAll (theme::panel);
+    const auto list = rows();
+    if (list.empty()) return;
+    const int cells = model.scene.cells();
+    const float h = (float) getHeight() / (float) list.size(), w = (float) (getWidth() - labelWidth) / (float) cells;
+    for (size_t r = 0; r < list.size(); ++r)
+    {
+        const int d = list[r];
+        const auto& o = model.scene.objects[(size_t) d];
+        const auto c = o.mute ? theme::track : theme::sound (o.sound);
+        const float y = (float) r * h, f = model.flash[(size_t) d];
+        if (model.selection == Selection { Selection::drum, d }) { g.setColour (theme::track); g.fillRect (0.0f, y, (float) labelWidth - 4, h - 2); }
+        g.setColour (c.interpolatedWith (Colours::white, f * 0.7f));
+        g.fillRect (0.0f, y, 4.0f + 7.0f * f, h - 2);
+        g.setColour (theme::text.withAlpha (o.mute ? 0.4f : 1.0f));
+        g.setFont (theme::font (jmin (16.0f, h), theme::semibold));
+        g.drawText (soundName (o.sound), Rectangle<float> (16, y, labelWidth - 18, h - 2), Justification::centredLeft, false);
+        for (int k = 0; k < cells; ++k)
+        {
+            const Rectangle<float> box (labelWidth + (float) k * w, y, w - 1.5f, h - 2);
+            g.setColour (k % 16 < 8 ? (k % 4 == 0 ? Colour (0xff23262c) : Colour (0xff1b1e23)) : (k % 4 == 0 ? Colour (0xff202329) : Colour (0xff181a1f)));
+            g.fillRect (box);
+            if (o.cells[(size_t) k] == Muted)
+            {
+                g.setColour (c.withAlpha (0.55f));
+                g.drawLine (Line<float> (box.getCentreX() - 3, box.getCentreY() - 3, box.getCentreX() + 3, box.getCentreY() + 3), 1.4f);
+                g.drawLine (Line<float> (box.getCentreX() + 3, box.getCentreY() - 3, box.getCentreX() - 3, box.getCentreY() + 3), 1.4f);
+            }
+        }
+    }
+    for (int i = 0; i < model.pattern.count; ++i)
+    {
+        const auto& e = model.pattern.events[(size_t) i];
+        const auto it = std::find (list.begin(), list.end(), (int) e.object);
+        if (it == list.end()) continue;
+        const auto& o = model.scene.objects[e.object];
+        const float y = (float) (it - list.begin()) * h, x = labelWidth + e.beat * 4.0f * w;
+        const float since = model.playing ? model.beat - e.beat : -1.0f;
+        const float hot = since >= 0 && since < 0.3f ? 1.0f - since / 0.3f : 0.0f;
+        const float tall = (h - 4) * (0.35f + 0.65f * e.velocity);
+        const Rectangle<float> box (x + 1, y + (h - 2 - tall) * 0.5f, (e.source == FromRatchet ? w * 0.28f : w - 3.5f), tall);
+        g.setColour ((o.mute ? theme::track : theme::sound (o.sound)).interpolatedWith (Colours::white, hot * 0.8f).withAlpha (e.source == FromCable ? 0.6f : 1.0f));
+        g.fillRoundedRectangle (box, 2);
+        if (e.source == FromPin) { g.setColour (theme::ink); g.fillEllipse (Rectangle<float> (5, 5).withCentre (box.getCentre())); }   // a pin has a hole
+    }
+    for (int b = 1; b < model.scene.bars; ++b) { g.setColour (theme::ink); g.fillRect (labelWidth + (float) b * 16.0f * w - 2.0f, 0.0f, 2.5f, (float) getHeight()); }
+    if (model.playing) { g.setColour (theme::volt); g.fillRect (labelWidth + model.beat * 4.0f * w - 1.0f, 0.0f, 2.0f, (float) getHeight()); }
+}
+
+//==============================================================================
+void SoundTile::paint (Graphics& g)
+{
+    const auto a = getLocalBounds().toFloat().reduced (2);
+    const auto c = theme::sound (sound);
+    const bool over = isMouseOver();
+    g.setColour (over ? theme::track : Colour (0xff1f2228)); g.fillRoundedRectangle (a, 5);
+    g.setColour (c);
+    const auto m = a.getTopLeft() + juce::Point<float> (20, a.getHeight() * 0.5f);
+    g.drawLine ({ m - juce::Point<float> (8, 6), m + juce::Point<float> (8, 6) }, 4.0f);
+    g.setColour (over ? c : theme::text);
+    g.setFont (theme::font (17, theme::semibold));
+    g.drawText (soundName (sound), a.withTrimmedLeft (38), Justification::centredLeft, false);
+}
+
+void SoundTile::mouseDrag (const MouseEvent& e)
+{
+    if (e.getDistanceFromDragStart() < 4) return;
+    if (auto* c = DragAndDropContainer::findParentDragContainerFor (this); c != nullptr && ! c->isDragAndDropActive())
+        c->startDragging (sound, this, ScaledImage (Image (Image::ARGB, 1, 1, true)));
+}
+
+void SoundTile::mouseDoubleClick (const MouseEvent&)
+{
+    Random r;
+    model.addDrum (makeObject (sound, 0.3f + r.nextFloat() * 1.4f, 0.2f + r.nextFloat() * 0.6f, r.nextFloat() * kPi));
+}
+
+//==============================================================================
+Inspector::Inspector (Model& m) : model (m)
+{
+    setOpaque (true);
+    for (int i = 0; i < kSounds; ++i) addAndMakeVisible (tiles.add (new SoundTile (m, i)));
+    auto pc = [] (double v) { return String (roundToInt (v * 100)) + "%"; };
+    using S = Scene;
+#define DRUM_FIELD(label, member, lo, hi, reset, format) \
+    field (Selection::drum, label, lo, hi, reset, format, [] (const S& s, int i) { return s.objects[(size_t) i].member; }, [] (S& s, int i, float v) { s.objects[(size_t) i].member = v; });
+    DRUM_FIELD ("Pitch", pitch, -24, 24, 0, [] (double v) { return (v > 0 ? "+" : "") + String (roundToInt (v)) + " st"; })
+    DRUM_FIELD ("Decay", decay, 0, 1, 0.5, pc)
+    DRUM_FIELD ("Zap", zap, 0, 1, 0.5, pc)
+    DRUM_FIELD ("Fold", fold, 0, 1, 0.15, pc)
+    DRUM_FIELD ("Melody", spread, 0, 1, 0, pc)
+    DRUM_FIELD ("Level", level, 0, 1, 0.75, pc)
+#undef DRUM_FIELD
+    fields[0].dial->setRange (-24, 24, 1);
+    field (Selection::ball, "Speed", 0.1, 1.0, 0.4, pc, [] (const S& s, int i) { return s.balls[(size_t) i].pace; }, [] (S& s, int i, float v) { s.balls[(size_t) i].pace = v; });
+    field (Selection::cable, "Amount", 0, 1, 0.4, {}, [] (const S& s, int i) { return s.cables[(size_t) i].amount; }, [] (S& s, int i, float v) { s.cables[(size_t) i].amount = v; });
+    fields.back().dial->format = [this] (double v)
+    {
+        const auto& c = model.scene.cables[(size_t) jmax (0, model.selection.index)];
+        return c.modulate ? String (roundToInt (v * 100)) + "%" : String (c.delaySixteenths()) + "/16 later";
+    };
+
+    for (Component* c : std::initializer_list<Component*> { &addBall, &soundButton, &muteButton, &removeButton, &copyButton, &shape, &kind, &grid }) addAndMakeVisible (c);
+    addBall.onClick = [this] { model.addBall(); };
+    removeButton.onClick = [this] { model.remove (model.selection); };
+    copyButton.onClick = [this]
+    {
+        auto o = model.scene.objects[(size_t) model.selection.index];
+        o.x = std::fmod (o.x + 0.2f, kWorldW - 0.1f) + 0.05f;
+        o.cells.fill (Follow);
+        model.addDrum (o);
+    };
+    muteButton.onClick = [this] { const int i = model.selection.index; model.edit (true, [i] (S& s) { auto& o = s.objects[(size_t) i]; o.mute = ! o.mute; }); };
+    soundButton.onClick = [this]
+    {
+        PopupMenu menu;
+        menu.setLookAndFeel (&getLookAndFeel());
+        const int i = model.selection.index;
+        for (int k = 0; k < kSounds; ++k)
+            menu.addColouredItem (k + 1, soundName (k), theme::sound (k), true, k == model.scene.objects[(size_t) i].sound);
+        menu.showMenuAsync (PopupMenu::Options().withTargetComponent (soundButton), [safe = SafePointer<Inspector> (this), i] (int r)
+        {
+            if (r == 0 || safe == nullptr || ! safe->model.scene.objects[(size_t) i].used) return;
+            safe->model.edit (true, [=] (S& s)
+            {
+                auto& o = s.objects[(size_t) i];
+                const auto fresh = makeObject (r - 1, o.x, o.y, o.angle);
+                o.sound = fresh.sound; o.fold = fresh.fold; o.spread = fresh.spread; o.level = fresh.level; o.zap = fresh.zap; o.decay = fresh.decay;
+            });
+            safe->model.processor.audition (i);
+        });
+    };
+    shape.onPick = [this] (int v) { const int i = model.selection.index; model.edit (true, [=] (S& s) { auto& o = s.objects[(size_t) i]; if (o.disc != (v == 1)) o.size *= v == 1 ? 0.55f : 1.8f; o.disc = v == 1; }); };
+    kind.onPick = [this] (int v) { const int i = model.selection.index; model.edit (true, [=] (S& s) { s.cables[(size_t) i].modulate = v == 1; }); };
+    grid.onPick = [this] (int v) { const int i = model.selection.index; model.edit (true, [=] (S& s) { s.balls[(size_t) i].grid = (uint8_t) v; }); };
+}
+
+void Inspector::field (Selection::Kind k, const char* label, double lo, double hi, double reset, std::function<String (double)> format,
+                       std::function<float (const Scene&, int)> get, std::function<void (Scene&, int, float)> set)
+{
+    auto d = std::make_unique<Dial> (label, theme::volt);
+    d->setRange (lo, hi);
+    d->setDoubleClickReturnValue (true, reset);
+    d->format = std::move (format);
+    addChildComponent (*d);
+    auto* raw = d.get();
+    const auto index = fields.size();
+    auto fresh = std::make_shared<bool> (true);
+    raw->onDragStart = [fresh] { *fresh = true; };
+    raw->onDragEnd = [this, k, fresh] { *fresh = true; if (k == Selection::drum && model.selection.kind == k) model.processor.audition (model.selection.index); };
+    raw->onValueChange = [this, index, raw, fresh]
+    {
+        const auto& f = fields[index];
+        if (model.selection.kind != f.kind) return;
+        const int i = model.selection.index;
+        const bool first = *fresh;
+        *fresh = false;
+        model.edit (first, [&] (Scene& s) { f.set (s, i, (float) raw->getValue()); });
+    };
+    fields.push_back ({ std::move (d), k, std::move (get), std::move (set) });
+}
+
+void Inspector::rebuild()
+{
+    shown = model.selection;
+    const auto k = shown.kind;
+    for (auto* t : tiles) t->setVisible (k == Selection::nothing);
+    for (auto& f : fields) f.dial->setVisible (f.kind == k);
+    addBall.setVisible (k == Selection::nothing);
+    soundButton.setVisible (k == Selection::drum); muteButton.setVisible (k == Selection::drum); copyButton.setVisible (k == Selection::drum); shape.setVisible (k == Selection::drum);
+    removeButton.setVisible (k != Selection::nothing);
+    kind.setVisible (k == Selection::cable); grid.setVisible (k == Selection::ball);
+    resized();
+    repaint();
+}
+
+void Inspector::tick()
+{
+    if (model.selection != shown) rebuild();
+    const int i = shown.index;
+    const auto& s = model.scene;
+    if (shown.kind == Selection::nothing) return;
+    for (auto& f : fields)
+        if (f.kind == shown.kind)
+        {
+            f.dial->setValue (f.get (s, i), dontSendNotification);
+            if (f.kind == Selection::drum) { f.dial->setColour (theme::sound (s.objects[(size_t) i].sound)); f.dial->setHeat (model.flash[(size_t) i], model.time); }
+        }
+    if (shown.kind == Selection::drum)
+    {
+        const auto& o = s.objects[(size_t) i];
+        shape.colour = theme::sound (o.sound);
+        shape.set (o.disc ? 1 : 0);
+        if (soundButton.getName() != soundName (o.sound)) { soundButton.setName (soundName (o.sound)); soundButton.repaint(); }
+        muteButton.setToggleState (o.mute, dontSendNotification);
+    }
+    if (shown.kind == Selection::ball) grid.set (s.balls[(size_t) i].grid);
+    if (shown.kind == Selection::cable) kind.set (s.cables[(size_t) i].modulate ? 1 : 0);
+}
+
+void Inspector::resized()
+{
+    auto a = getLocalBounds().reduced (14, 10);
+    a.removeFromTop (54);
+    if (shown.kind == Selection::nothing)
+    {
+        addBall.setBounds (a.removeFromBottom (34));
+        a.removeFromBottom (8);
+        const int h = a.getHeight() / 5;
+        for (int i = 0; i < kSounds; ++i) tiles[i]->setBounds (a.getX() + (i % 2) * a.getWidth() / 2, a.getY() + (i / 2) * h, a.getWidth() / 2, h);
+        return;
+    }
+    removeButton.setBounds (a.removeFromBottom (32));
+    a.removeFromBottom (8);
+    if (shown.kind == Selection::drum)
+    {
+        auto top = a.removeFromTop (32);
+        soundButton.setBounds (top.removeFromLeft (top.getWidth() / 2 - 4)); top.removeFromLeft (8); shape.setBounds (top);
+        a.removeFromTop (10);
+        auto bottom = a.removeFromBottom (32);
+        muteButton.setBounds (bottom.removeFromLeft (bottom.getWidth() / 2 - 4)); bottom.removeFromLeft (8); copyButton.setBounds (bottom);
+        a.removeFromBottom (8);
+        for (int i = 0; i < 6; ++i) fields[(size_t) i].dial->setBounds (Rectangle<int> (a.getX() + (i % 3) * a.getWidth() / 3, a.getY() + (i / 3) * a.getHeight() / 2, a.getWidth() / 3, a.getHeight() / 2).reduced (2, 4));
+        return;
+    }
+    (shown.kind == Selection::ball ? grid : kind).setBounds (a.removeFromTop (32));
+    a.removeFromTop (16);
+    fields[shown.kind == Selection::ball ? 6 : 7].dial->setBounds (a.removeFromTop (120).withSizeKeepingCentre (130, 120));
+}
+
+void Inspector::paint (Graphics& g)
+{
+    g.fillAll (theme::panel);
+    const auto& s = model.scene;
+    String title = "Sounds", hint = "Drag one into the chamber";
+    if (shown.kind == Selection::drum) { title = soundName (s.objects[(size_t) shown.index].sound); hint = "Pull its small ring onto another drum to patch it"; }
+    if (shown.kind == Selection::ball) { title = "Ball"; hint = "Every flight lasts whole steps of this grid"; }
+    if (shown.kind == Selection::cable)
+    {
+        const auto& c = s.cables[(size_t) shown.index];
+        title = "Cable"; hint = String (soundName (s.objects[c.from].sound)) + " into " + soundName (s.objects[c.to].sound);
+    }
+    auto a = getLocalBounds().reduced (16, 10).toFloat();
+    g.setColour (theme::text); g.setFont (theme::font (23, theme::bold));
+    g.drawText (title, a.removeFromTop (27), Justification::centredLeft, false);
+    g.setColour (theme::dim); g.setFont (theme::font (15));
+    g.drawText (hint, a.removeFromTop (18), Justification::centredLeft, true);
+}

@@ -1,0 +1,91 @@
+#pragma once
+#include "Types.h"
+
+/** A world: drums placed in a box, balls that fly between them, cables that patch them together.
+    solve() turns it into a drum pattern. It is a pure function, so the audio thread and the UI always agree. */
+namespace collider
+{
+constexpr int kObjects = 12, kBalls = 4, kCables = 16, kMaxCells = 64, kMaxEvents = 1024, kMaxFlights = 132;
+constexpr float kWorldW = 2.0f, kWorldH = 1.0f;
+
+enum Sound : uint8_t { Boom, Zap, Crack, Tick, Spray, Bleep, Squelch, Clang, Glitch, Drop, kSounds };
+inline const char* soundName (int s)
+{
+    static const char* n[] = { "Boom", "Zap", "Crack", "Tick", "Spray", "Bleep", "Squelch", "Clang", "Bubble", "Drop" };
+    return n[s];
+}
+
+enum Cell : uint8_t { Follow, Pinned, Muted };
+
+struct Object
+{
+    bool used = false, disc = false, mute = false;
+    uint8_t sound = Boom;
+    float x = 1, y = 0.5f, angle = 0, size = 0.14f;      // size: half length of a bar, radius of a disc
+    float pitch = 0, decay = 0.5f, zap = 0.5f, fold = 0.2f, spread = 0, level = 0.75f;
+    std::array<uint8_t, kMaxCells> cells {};              // per sixteenth: what the user decided about it
+};
+
+struct Ball
+{
+    bool used = false;
+    float x = 0.3f, y = 0.5f, angle = 0.4f;
+    float pace = 0.3f;                                    // distance covered in one grid step
+    uint8_t grid = 2;
+};
+constexpr int kGrids = 5;
+inline float gridBeats (int g) { static constexpr float b[kGrids] = { 0.5f, 1.0f / 3.0f, 0.25f, 1.0f / 6.0f, 0.125f }; return b[g]; }
+
+struct Cable
+{
+    bool used = false, modulate = false;                  // trigger the target later, or bend its pitch with our audio
+    uint8_t from = 0, to = 0;
+    float amount = 0.4f;
+    int delaySixteenths() const { return 1 + (int) (amount * 7.0f + 0.5f); }
+};
+
+struct Scene
+{
+    std::array<Object, kObjects> objects;
+    std::array<Ball, kBalls> balls;
+    std::array<Cable, kCables> cables;
+    int bars = 2;
+    int cells() const { return bars * 16; }
+};
+
+enum Source : uint8_t { FromBall, FromPin, FromCable, FromRatchet };
+
+struct Event
+{
+    float beat = 0;           // position in the loop, before swing
+    float velocity = 1, timbre = 0, along = 0.5f, pitch = 0;
+    uint8_t object = 0, source = FromBall;
+};
+
+struct Flight { float beat0, beat1, x0, y0, x1, y1; int object; };
+
+struct Pattern
+{
+    std::array<Event, kMaxEvents> events;
+    int count = 0;
+    std::array<std::array<Flight, kMaxFlights>, kBalls> flights;
+    std::array<int, kBalls> flightCount {};
+    float beats = 8;
+};
+
+struct Motion { float chaos = 0, smash = 0; int cycle = 0; };
+
+void solve (const Scene&, const Motion&, Pattern&);
+
+/** Swing delays every second sixteenth. Both directions, so visuals and audio share one clock. */
+inline double swung (double beat, float swing)
+{
+    const double s = 0.0833 * swing, base = std::floor (beat * 2.0) * 0.5, u = beat - base;
+    return base + (u < 0.25 ? u * (0.25 + s) / 0.25 : (0.25 + s) + (u - 0.25) * (0.25 - s) / 0.25);
+}
+inline double unswung (double beat, float swing)
+{
+    const double s = 0.0833 * swing, base = std::floor (beat * 2.0) * 0.5, u = beat - base;
+    return base + (u < 0.25 + s ? u * 0.25 / (0.25 + s) : 0.25 + (u - 0.25 - s) * 0.25 / (0.25 - s));
+}
+}

@@ -88,7 +88,9 @@ public:
         lp.fill (0); hpL = hpR = 0; pos = 0; first = true; level = 0;
     }
 
-    void update (const Params& p, const std::array<float, 3>& chaos)
+    struct Settings { float mix, space, atmosphere, entropy; };
+
+    void update (const Settings& p, const std::array<float, 3>& chaos)
     {
         static constexpr float ms[lines] = { 7.13f, 9.71f, 12.37f, 15.19f, 18.97f, 23.39f, 28.73f, 35.93f };
         const float scale = 0.3f + 4.7f * p.space * p.space;
@@ -105,8 +107,8 @@ public:
         first = false;
         damp = 0.06f + 0.9f * p.atmosphere * p.atmosphere;
         damp = 1.0f - std::pow (1.0f - std::min (damp, 0.96f), 44100.0f / sr);
-        wetT = std::sin (p.smearMix * kPi * 0.5f);
-        dryT = std::cos (p.smearMix * kPi * 0.5f);
+        wetT = std::sin (p.mix * kPi * 0.5f);
+        dryT = std::cos (p.mix * kPi * 0.5f);
         glide = 1.0f - std::exp (-1.0f / (0.05f * sr));
         hpK = 1.0f - std::exp (-2.0f * kPi * 70.0f / sr);
     }
