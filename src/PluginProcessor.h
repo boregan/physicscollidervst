@@ -1,68 +1,49 @@
 #pragma once
+#include "Parameters.h"
+#include "engine/Engine.h"
 
-#include <juce_audio_processors/juce_audio_processors.h>
-#include <juce_dsp/juce_dsp.h>
-#include <array>
-#include "Voice.h"
-
-class SpectralSmearer;
-class SpatialEngine;
-
-class TheColliderAudioProcessor : public juce::AudioProcessor,
-                                   public juce::AudioProcessorValueTreeState::Listener
+class ColliderProcessor : public juce::AudioProcessor
 {
 public:
-    TheColliderAudioProcessor();
-    ~TheColliderAudioProcessor() override;
+    ColliderProcessor();
 
-    void prepareToPlay(double sampleRate, int samplesPerBlock) override;
-    void releaseResources() override;
-
-    bool isBusesLayoutSupported(const BusesLayout& layouts) const override;
-
-    void processBlock(juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
+    void prepareToPlay (double sampleRate, int samplesPerBlock) override;
+    void releaseResources() override {}
+    void reset() override { engine.reset(); }
+    bool isBusesLayoutSupported (const BusesLayout&) const override;
+    void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
+    using juce::AudioProcessor::processBlock;
 
     juce::AudioProcessorEditor* createEditor() override;
     bool hasEditor() const override { return true; }
-
     const juce::String getName() const override { return "The Collider"; }
-
     bool acceptsMidi() const override { return true; }
     bool producesMidi() const override { return false; }
-    bool isMidiEffect() const override { return false; }
-    double getTailLengthSeconds() const override { return 5.0; }
+    double getTailLengthSeconds() const override { return 12.0; }
 
+    // Presets live in the editor. Exposing them as host programs lets some hosts overwrite a restored session.
     int getNumPrograms() override { return 1; }
     int getCurrentProgram() override { return 0; }
-    void setCurrentProgram(int) override {}
-    const juce::String getProgramName(int) override { return "Default"; }
-    void changeProgramName(int, const juce::String&) override {}
+    void setCurrentProgram (int) override {}
+    const juce::String getProgramName (int) override { return "Default"; }
+    void changeProgramName (int, const juce::String&) override {}
 
-    void getStateInformation(juce::MemoryBlock& destData) override;
-    void setStateInformation(const void* data, int sizeInBytes) override;
+    void getStateInformation (juce::MemoryBlock&) override;
+    void setStateInformation (const void*, int) override;
 
-    // AudioProcessorValueTreeState access
-    juce::AudioProcessorValueTreeState& getAPVTS() { return apvts; }
+    /** Plays a note from the UI (clicking the chamber). Safe to call from the message thread. */
+    void auditionNote (bool down) { audition.store (down ? 1 : 2); }
 
-    // Parameter callback
-    void parameterChanged(const juce::String& parameterID, float newValue) override;
+    juce::AudioProcessorValueTreeState state;
+    collider::Telemetry& telemetry() { return engine.telemetry; }
 
 private:
-    juce::AudioProcessorValueTreeState apvts;
-    juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
+    void handleMidi (const juce::MidiMessage&);
 
-    static constexpr int VOICE_COUNT = 8;
+    ParamReader reader;
+    collider::Engine engine;
+    std::vector<float> monoScratch;
+    std::atomic<int> audition { 0 };
 
-    // Voice management
-    std::array<std::unique_ptr<Voice>, VOICE_COUNT> voices;
-    std::unique_ptr<SpectralSmearer> spectralSmearer;
-    std::unique_ptr<SpatialEngine> spatialEngine;
-
-    double sampleRate = 44100.0;
-    int nextVoiceIndex = 0;
-
-    // Voice allocation helper
-    int allocateVoice();
-
-    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(TheColliderAudioProcessor)
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ColliderProcessor)
 };

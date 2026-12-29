@@ -1,94 +1,58 @@
-name: Build The Collider Plugin
+name: Build
 
 on:
   push:
-    branches: [ "claude/collider-synth-plugin-kTeW9" ]
+    branches: [ "main", "claude/**" ]
   pull_request:
-    branches: [ "claude/collider-synth-plugin-kTeW9" ]
+  workflow_dispatch:
 
 jobs:
-  build-macos:
+  macos:
     runs-on: macos-latest
+    timeout-minutes: 45
     steps:
-    - uses: actions/checkout@v4
-      with:
-        submodules: recursive
+      - uses: actions/checkout@v4
 
-    - name: Install dependencies
-      run: |
-        brew install cmake
+      # No pipes after build commands: a pipe hides the compiler's exit code and lets a failed build look green
+      - name: Configure
+        run: >
+          cmake -B build -DCMAKE_BUILD_TYPE=Release
+          -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
+          -DCOLLIDER_BUILD_TESTS=ON -DCOLLIDER_INSTALL_AFTER_BUILD=OFF
 
-    - name: Clone JUCE
-      run: git clone --depth 1 https://github.com/juce-framework/JUCE.git JUCE
+      - name: Build
+        run: cmake --build build --parallel 4
 
-    - name: Create clean build directory
-      run: |
-        rm -rf build CMakeCache.txt CMakeFiles
-        mkdir -p build
+      - name: Test
+        run: ctest --test-dir build --output-on-failure --exclude-regex speed
 
-    - name: Configure CMake with Xcode generator
-      working-directory: ./build
-      run: cmake .. -G Xcode -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER_FORCED:BOOL=ON
+      - name: Sign, check and package
+        run: |
+          set -euo pipefail
+          out=build/TheCollider_artefacts/Release
+          mkdir -p "dist/The Collider"
+          cp -R "$out/VST3/The Collider.vst3" "$out/AU/The Collider.component" "$out/Standalone/The Collider.app" "dist/The Collider/"
+          for b in "dist/The Collider"/*; do
+            codesign --force --deep --sign - "$b"
+            codesign --verify --deep "$b"
+            bin="$b/Contents/MacOS/The Collider"
+            lipo "$bin" -verify_arch arm64 x86_64
+            size=$(stat -f%z "$bin")
+            echo "$b: $size bytes"
+            test "$size" -gt 1000000
+          done
+          # ditto keeps bundle permissions and symlinks, which the artifact uploader drops
+          ditto -c -k --keepParent "dist/The Collider" dist/TheCollider-macOS.zip
 
-    - name: Build VST3
-      working-directory: ./build
-      run: xcodebuild -project TheCollider.xcodeproj -scheme TheCollider_VST3 -configuration Release -jobs 4 GCC_TREAT_WARNINGS_AS_ERRORS=NO CLANG_WARN_CPP_ERROR_DIRECTIVE=NO 2>&1 | tail -50
+      - name: Validate the VST3
+        run: |
+          set -euo pipefail
+          curl -fsSL -o pluginval.zip https://github.com/Tracktion/pluginval/releases/download/v1.0.3/pluginval_macOS.zip
+          ditto -x -k pluginval.zip .
+          pluginval.app/Contents/MacOS/pluginval --strictness-level 8 --validate-in-process --validate "$PWD/dist/The Collider/The Collider.vst3"
 
-    - name: Find and package artifacts
-      run: |
-        mkdir -p release-artifacts
-
-        echo "=== Checking what was built ==="
-        ls -laR build/TheCollider_artefacts/ 2>/dev/null | head -50
-
-        echo ""
-        echo "=== Looking for VST3 bundle ==="
-        find build -name "*.vst3" -type d -exec ls -lhR {} \; 2>/dev/null | head -30
-
-        echo ""
-        echo "=== Copying VST3 if found ==="
-        if [ -d "build/TheCollider_artefacts/Release/VST3/TheCollider.vst3" ]; then
-          echo "Found VST3 bundle, checking contents..."
-          du -sh "build/TheCollider_artefacts/Release/VST3/TheCollider.vst3"
-          ls -la "build/TheCollider_artefacts/Release/VST3/TheCollider.vst3/"
-
-          cp -r "build/TheCollider_artefacts/Release/VST3/TheCollider.vst3" release-artifacts/
-          echo "✅ VST3 copied to artifacts"
-          du -sh release-artifacts/TheCollider.vst3
-        else
-          echo "❌ VST3 not found in expected location"
-          find . -name "TheCollider.vst3" -type d 2>/dev/null
-        fi
-
-        echo ""
-        echo "=== Final artifacts ==="
-        ls -lhR release-artifacts/
-
-    - name: Upload macOS artifacts
-      uses: actions/upload-artifact@v4
-      with:
-        name: TheCollider-macOS
-        path: release-artifacts/*
-        retention-days: 30
-
-  create-release:
-    needs: [build-macos]
-    runs-on: ubuntu-latest
-    if: startsWith(github.ref, 'refs/heads/claude/')
-    steps:
-    - uses: actions/download-artifact@v4
-
-    - name: List artifacts
-      run: |
-        ls -la
-        find . -name "*.vst3" -o -name "*.component" 2>/dev/null | head -20
-
-    # Disabled: Release creation requires special GitHub token permissions
-    # - name: Create GitHub Release
-    #   uses: ncipollo/release-action@v1
-    #   with:
-    #     artifacts: "*/**/*.vst3,*/**/*.component"
-    #     tag: "latest-build"
-    #     allowUpdates: true
-    #     replacesArtifacts: true
-    #     body: "Automated build of The Collider physics synthesizer"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TheCollider-macOS
+          path: dist/TheCollider-macOS.zip
+          if-no-files-found: error
