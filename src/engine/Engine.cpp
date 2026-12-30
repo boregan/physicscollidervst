@@ -39,10 +39,13 @@ void Engine::setScene (const Scene& s)
     dirty = true;
 }
 
-void Engine::refreshPattern (int c)
+void Engine::refreshPattern (int c, double local)
 {
-    if (! dirty && solved.chaos == controls.chaos && solved.smash == controls.smash && solved.cycle == c) return;
-    solved = { controls.chaos, controls.smash, c };
+    // Moving a hit just as it plays could double or lose it, so new swing waits for the start of an eighth
+    const bool safe = local < 0 || cursor < 0 || local * 2.0 - std::floor (local * 2.0) < 0.12;
+    const float swing = safe ? controls.swing : solved.swing;
+    if (! dirty && solved.chaos == controls.chaos && solved.smash == controls.smash && solved.cycle == c && solved.swing == swing) return;
+    solved = { controls.chaos, controls.smash, c, swing };
     solve (scene, solved, pattern);
     dirty = false;
     cursor = -1;      // find our place again
@@ -90,21 +93,21 @@ void Engine::render (float* left, float* right, int n, const Transport& t)
             const double loop = (double) scene.bars * 4.0;
             const int now = (int) std::floor (beat / loop + 1.0e-9);
             if (now != cycle) { cycle = now; cursor = -1; }
-            refreshPattern (cycle);
             const double local = beat - (double) cycle * loop;
-            auto due = [&] (int i) { return swung (pattern.events[(size_t) i].beat, controls.swing); };
-            constexpr double tiny = 1.0e-7;
+            refreshPattern (cycle, local);
+            auto due = [&] (int i) { return (double) pattern.events[(size_t) i].at; };
             if (cursor < 0)
             {
                 cursor = 0;
-                while (cursor < pattern.count && due (cursor) < local - tiny) ++cursor;
+                // Hits fire up to half a sample early or late; anything not yet past that is still to come
+                while (cursor < pattern.count && due (cursor) <= local - perSample * 0.5) ++cursor;
             }
             while (cursor < pattern.count && due (cursor) <= local + perSample * 0.5) fire (pattern.events[(size_t) cursor++]);
             // Stop the chunk exactly at the next hit or the loop point, whichever is sooner
             const double next = cursor < pattern.count ? std::min (due (cursor), loop) : loop;
             c = std::min (c, std::max (1, (int) std::ceil ((next - local) / perSample - 0.5)));
         }
-        else refreshPattern (cycle);
+        else refreshPattern (cycle, -1);
 
         renderChunk (left, right, c, t.bpm);
         auto w = telemetry.scopeWrite.load (std::memory_order_relaxed);
@@ -119,7 +122,7 @@ void Engine::render (float* left, float* right, int n, const Transport& t)
     }
     expected = beat;
     telemetry.playing.store (t.playing);
-    telemetry.beat.store (unswung (beat, controls.swing));
+    telemetry.beat.store (beat);
     telemetry.peak.store (std::max (peak, telemetry.peak.load() * 0.92f));
     telemetry.space.store (smear.level);
     for (size_t i = 0; i < kObjects; ++i) telemetry.levels[i].store (drums[i].isActive() ? drums[i].level() : 0.0f, std::memory_order_relaxed);

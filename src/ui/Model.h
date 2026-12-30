@@ -52,7 +52,7 @@ public:
         const auto controls = processor.controls();
         const auto v = processor.sceneVersion();
         if (v != version) { scene = processor.getScene(); version = v; validate(); dirty = true; }
-        if (dirty || c != cycle || controls.chaos != solvedChaos || controls.smash != solvedSmash) { cycle = c; resolve(); }
+        if (dirty || c != cycle || controls.chaos != solvedChaos || controls.smash != solvedSmash || controls.swing != solvedSwing) { cycle = c; resolve(); }
         for (size_t i = 0; i < flash.size(); ++i)
         {
             const auto n = t.hits[i].load();
@@ -104,7 +104,7 @@ private:
     std::vector<collider::Scene> undoStack, redoStack;
     uint32_t version;
     std::array<uint32_t, collider::kObjects> seen {};
-    float solvedChaos = 0, solvedSmash = 0;
+    float solvedChaos = 0, solvedSmash = 0, solvedSwing = 0;
     bool dirty = true;
 
     void step (std::vector<collider::Scene>& from, std::vector<collider::Scene>& to)
@@ -126,8 +126,8 @@ private:
     void resolve()
     {
         const auto c = processor.controls();
-        solvedChaos = c.chaos; solvedSmash = c.smash;
-        collider::solve (scene, { c.chaos, c.smash, cycle }, pattern);
+        solvedChaos = c.chaos; solvedSmash = c.smash; solvedSwing = c.swing;
+        collider::solve (scene, { c.chaos, c.smash, cycle, c.swing }, pattern);
         dirty = false;
     }
 };

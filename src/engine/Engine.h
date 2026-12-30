@@ -12,7 +12,7 @@ struct Transport { bool playing = false; double beat = 0, bpm = 126; };
 /** What the UI needs to stay in step. Written by the audio thread. */
 struct Telemetry
 {
-    std::atomic<double> beat { 0 };                       // absolute position, swing removed
+    std::atomic<double> beat { 0 };                       // absolute position
     std::atomic<bool> playing { false };
     std::array<std::atomic<uint32_t>, kObjects> hits {};  // counts up on every hit
     std::array<std::atomic<float>, kObjects> levels {};
@@ -38,7 +38,7 @@ public:
     const Pattern& currentPattern() const { return pattern; }
 
 private:
-    void refreshPattern (int cycle);
+    void refreshPattern (int cycle, double local);
     void fire (const Event&);
     void renderChunk (float* l, float* r, int n, double bpm);
 

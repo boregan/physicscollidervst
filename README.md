@@ -35,6 +35,7 @@ drawn with a dot for each sixteenth, and the grid underneath shows the pattern t
   pitch with the first drum's audio.
 - **Overrule:** click an empty step to pin a hit there, or a hit to mute it. Pins (marked with a hole) survive Chaos.
 - **Perform:** Zap, Fold, Length, Chaos, Smash and Space can all be automated. Smash shatters hits into rolls.
+- **Swing:** drags the in-between hats and percussion behind the beat while the kick, snare and sub stay locked.
 - **Export:** drag **Drag MIDI** onto a track. MIDI notes C1 (36) and up play the drums; 48 and above transpose the tuned ones, with
   60 as the original pitch.
 

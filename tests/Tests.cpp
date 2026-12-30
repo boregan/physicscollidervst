@@ -82,6 +82,43 @@ static void testGroove()
 static void testEngine()
 {
     {
+        // Swing may only move hats and percussion, only on in-between steps, and always later
+        static Pattern p; int late = 0, wrong = 0; bool sorted = true;
+        for (int w = 0; w < kWorlds; ++w)
+        {
+            const auto s = generate (world (w).style, world (w).seed);
+            solve (s, { 0, 0, 0, 1.0f }, p);
+            for (int i = 0; i < p.count; ++i)
+            {
+                const auto& e = p.events[(size_t) i];
+                const float moved = e.at - e.beat, step = e.beat * 4.0f;
+                const bool between = std::abs (step - std::round (step)) < 0.01f ? ((int) std::lround (step) & 1) != 0 : true;
+                const int k = s.objects[e.object].sound;
+                if (k == Boom || k == Crack || k == Drop || ! between) wrong += moved != 0.0f; else { wrong += moved < 0.03f || moved > 0.084f; ++late; }
+                sorted &= i == 0 || p.events[(size_t) i - 1].at <= e.at;
+            }
+        }
+        check (late > 50 && wrong == 0 && sorted, "swing drags " + juce::String (late) + " hat and percussion hits; kick, snare and sub never move");
+    }
+    {
+        // Automating swing while playing must not double or drop hits
+        auto count = [] (int sweep)
+        {
+            ColliderProcessor p; p.state.getParameter (pid::smash)->setValueNotifyingHost (0); p.state.getParameter (pid::chaos)->setValueNotifyingHost (0);
+            Host h; h.tempo = 140; p.setPlayConfigDetails (0, 2, 48000, 64); p.setPlayHead (&h); p.prepareToPlay (48000, 64);
+            for (int i = 0; h.beat < 32.0 - 0.01; ++i)
+            {
+                if (sweep == 2) p.setScene (p.getScene());      // what dragging a drum does, many times a second
+                if (sweep == 1) p.state.getParameter (pid::swing)->setValueNotifyingHost (0.5f + 0.5f * std::sin ((float) i * 0.013f));
+                Buffer b (2, 64); juce::MidiBuffer m; p.processBlock (b, m); h.beat += 64 * h.tempo / 60.0 / 48000;
+            }
+            p.setPlayHead (nullptr);
+            uint32_t n = 0; for (auto& c : p.telemetry().hits) n += c.load(); return n;
+        };
+        const auto still = count (0), swept = count (1), edited = count (2);
+        check (still > 100 && still == swept && still == edited, "sweeping swing or editing while playing keeps every hit (" + juce::String (still) + ", " + juce::String (swept) + ", " + juce::String (edited) + ")");
+    }
+    {
         // Physics timing, end to end: every hit's sound must start on its grid step
         ColliderProcessor p;
         Scene s;
@@ -89,14 +126,14 @@ static void testEngine()
         s.objects[0] = makeObject (Tick, 0.5f, 0.5f, kPi / 2); s.objects[0].decay = 0.05f;
         s.balls[0] = { true, 1.0f, 0.5f, kPi, 0.6f, 2 };       // straight left into the bar, back to the wall and round again
         p.setScene (s);
-        static Pattern q; solve (s, {}, q);
+        static Pattern q; solve (s, { 0, 0, 0, p.controls().swing }, q);
         auto* sp = p.state.getParameter (pid::space); sp->setValueNotifyingHost (0);
         Host h;
         const auto b = render (p, 48000, 333, 4.0, h);
         float worst = 0;
         for (int i = 0; i < q.count; ++i)
         {
-            const int at = (int) std::lround (swung (q.events[(size_t) i].beat, p.controls().swing) * 24000.0);
+            const int at = (int) std::lround (q.events[(size_t) i].at * 24000.0);
             int onset = -1;
             for (int k = juce::jmax (0, at - 400); k < juce::jmin (b.getNumSamples(), at + 400) && onset < 0; ++k) if (std::abs (b.getSample (0, k)) > 0.01f) onset = k;
             worst = juce::jmax (worst, onset < 0 ? 999.0f : (float) std::abs (onset - at) / 48.0f);

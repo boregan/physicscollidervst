@@ -200,7 +200,12 @@ void solve (const Scene& s, const Motion& motion, Pattern& p)
             }
         }
     }
+    for (int i = 0; i < p.count; ++i)
+    {
+        auto& e = p.events[(size_t) i];
+        e.at = drags (s.objects[e.object].sound) ? (float) swung (e.beat, motion.swing) : e.beat;
+    }
     std::sort (p.events.begin(), p.events.begin() + p.count,
-               [] (const Event& a, const Event& b) { return a.beat != b.beat ? a.beat < b.beat : a.object < b.object; });
+               [] (const Event& a, const Event& b) { return a.at != b.at ? a.at < b.at : a.object < b.object; });
 }
 }

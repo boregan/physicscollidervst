@@ -5,12 +5,11 @@ using namespace juce;
 File MidiHandle::write (const Model& m)
 {
     MidiMessageSequence track;
-    const float swing = m.processor.controls().swing;
     for (int i = 0; i < m.pattern.count; ++i)
     {
         const auto& e = m.pattern.events[(size_t) i];
         if (m.scene.objects[e.object].mute) continue;
-        const double at = collider::swung (e.beat, swing) * 960.0;
+        const double at = (double) e.at * 960.0;
         track.addEvent (MidiMessage::noteOn (1, 36 + e.object, jlimit (0.05f, 1.0f, e.velocity)), at);
         track.addEvent (MidiMessage::noteOff (1, 36 + e.object), at + 55.0);
     }
@@ -65,6 +64,7 @@ Console::Console (ColliderProcessor& p)
     for (Component* c : std::initializer_list<Component*> { &stage, &timeline, &inspector, &play, &previous, &next, &world, &style, &fresh, &varied, &undo, &redo, &bars, &swing, &tempo, &volume, &midi })
         addAndMakeVisible (c);
 
+    swing.setTooltip ("Drags the hats and percussion behind the beat. Kick, snare and sub stay put");
     play.onClick = [this] { processor.run.store (! processor.run.load()); };
     previous.onClick = [this] { loadWorld ((worldIndex + collider::kWorlds - 1) % collider::kWorlds); };
     next.onClick = [this] { loadWorld ((worldIndex + 1) % collider::kWorlds); };

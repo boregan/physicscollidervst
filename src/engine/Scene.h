@@ -57,7 +57,8 @@ enum Source : uint8_t { FromBall, FromPin, FromCable, FromRatchet };
 
 struct Event
 {
-    float beat = 0;           // position in the loop, before swing
+    float beat = 0;           // position in the loop, on the grid
+    float at = 0;             // when it actually plays: hats and percussion drag behind with swing
     float velocity = 1, timbre = 0, along = 0.5f, pitch = 0;
     uint8_t object = 0, source = FromBall;
 };
@@ -73,19 +74,17 @@ struct Pattern
     float beats = 8;
 };
 
-struct Motion { float chaos = 0, smash = 0; int cycle = 0; };
+struct Motion { float chaos = 0, smash = 0; int cycle = 0; float swing = 0; };
 
 void solve (const Scene&, const Motion&, Pattern&);
 
-/** Swing delays every second sixteenth. Both directions, so visuals and audio share one clock. */
+/** The kick, snare and sub never swing. Everything else hangs its in-between sixteenths behind them. */
+inline bool drags (int sound) { return sound != Boom && sound != Crack && sound != Drop; }
+
+/** Swing delays every second sixteenth, by up to a third of one. */
 inline double swung (double beat, float swing)
 {
     const double s = 0.0833 * swing, base = std::floor (beat * 2.0) * 0.5, u = beat - base;
     return base + (u < 0.25 ? u * (0.25 + s) / 0.25 : (0.25 + s) + (u - 0.25) * (0.25 - s) / 0.25);
-}
-inline double unswung (double beat, float swing)
-{
-    const double s = 0.0833 * swing, base = std::floor (beat * 2.0) * 0.5, u = beat - base;
-    return base + (u < 0.25 + s ? u * 0.25 / (0.25 + s) : 0.25 + (u - 0.25 - s) * 0.25 / (0.25 - s));
 }
 }

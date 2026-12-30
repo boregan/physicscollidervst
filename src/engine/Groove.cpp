@@ -243,12 +243,12 @@ const World& world (int i)
 {
     //                                                 chaos  zap    fold   length smash  space  swing  vol
     static const World w[kWorlds] = {
-        { "Sherbet",         Garage,    4, { 0,     0.50f, 0.22f, 0.42f, 0,     0.30f, 0.04f, 0 } },
-        { "Fizzy Laces",     Garage,   11, { 0.05f, 0.58f, 0.28f, 0.38f, 0.10f, 0.35f, 0.08f, 0 } },
-        { "Hard Boiled",     Garage,   22, { 0,     0.45f, 0.35f, 0.40f, 0.05f, 0.22f, 0,     0 } },
-        { "Cola Cubes",      Garage,   35, { 0.08f, 0.55f, 0.25f, 0.46f, 0,     0.45f, 0.12f, 0 } },
-        { "Popping Candy",   Garage,   48, { 0.12f, 0.62f, 0.30f, 0.34f, 0.28f, 0.30f, 0.06f, 0 } },
-        { "Parma Violet",    Garage,   61, { 0.04f, 0.42f, 0.18f, 0.55f, 0,     0.62f, 0.10f, 0 } },
+        { "Sherbet",         Garage,    4, { 0,     0.50f, 0.22f, 0.42f, 0,     0.30f, 0.42f, 0 } },
+        { "Fizzy Laces",     Garage,   11, { 0.05f, 0.58f, 0.28f, 0.38f, 0.10f, 0.35f, 0.50f, 0 } },
+        { "Hard Boiled",     Garage,   22, { 0,     0.45f, 0.35f, 0.40f, 0.05f, 0.22f, 0.34f,     0 } },
+        { "Cola Cubes",      Garage,   35, { 0.08f, 0.55f, 0.25f, 0.46f, 0,     0.45f, 0.50f, 0 } },
+        { "Popping Candy",   Garage,   48, { 0.12f, 0.62f, 0.30f, 0.34f, 0.28f, 0.30f, 0.38f, 0 } },
+        { "Parma Violet",    Garage,   61, { 0.04f, 0.42f, 0.18f, 0.55f, 0,     0.62f, 0.48f, 0 } },
         { "Tesla Funk",      Electro,  37, { 0,     0.50f, 0.28f, 0.40f, 0.08f, 0.32f, 0.35f, 0 } },
         { "Patch Bay Riot",  Electro,  23, { 0.05f, 0.65f, 0.45f, 0.42f, 0.18f, 0.28f, 0,     0 } },
         { "Four Volts",      Techno,    3, { 0,     0.48f, 0.30f, 0.45f, 0,     0.35f, 0.10f, 0 } },
