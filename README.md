@@ -31,11 +31,17 @@ drawn with a dot for each sixteenth, and the grid underneath shows the pattern t
   in the chosen style; **Vary** makes a sibling of the current one.
 - **Shape:** drag drums, pull their ends to turn and stretch them, drag a ball's arrow to aim it. Drag new sounds in from the right.
   Shift snaps angles. Right-click or Delete removes. Cmd-Z undoes.
-- **Kinds:** Crack, Tick, Zap, Bleep, Clang and Bubble come in several characters. Select a drum and click **Kind**.
+- **Your samples:** click **Use my samples** and pick a folder of one-shots or loops (add as many folders as you like). Loops are cut
+  into single hits. New worlds then draw their snares, hats and percussion from it. Select a drum to step through samples with the
+  arrows, or drop a file straight onto it. **Blend** goes from the sample to the synth. Files are read where they are, never copied, so
+  keep them in place.
+- **New sounds:** keeps the beat and swaps the drums.
+- **Kinds:** most drums come in several characters. Select a drum and click **Kind**.
 - **Patch:** select a drum and pull its small ring onto another. A cable either triggers the second drum a few steps later or bends its
   pitch with the first drum's audio.
 - **Overrule:** click an empty step to pin a hit there, or a hit to mute it. Pins (marked with a hole) survive Chaos.
-- **Perform:** Zap, Fold, Length, Chaos, Smash and Space can all be automated. Smash shatters hits into rolls.
+- **Glue and Room:** Glue squeezes the drums into one kit; Room puts a small space around them.
+- **Perform:** every big dial can be automated. Smash shatters hits into rolls.
 - **Swing:** drags the in-between hats and percussion behind the beat while the kick, snare and sub stay locked.
 - **Export:** drag **Drag MIDI** onto a track. MIDI notes C1 (36) and up play the drums; 48 and above transpose the tuned ones, with
   60 as the original pitch.

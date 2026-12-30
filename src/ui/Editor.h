@@ -39,7 +39,7 @@ private:
     Stage stage { model };
     Timeline timeline { model };
     Inspector inspector { model };
-    FlatButton play { "Play" }, previous { "<" }, next { ">" }, world { "World" }, style { "Garage" }, fresh { "New world" }, varied { "Vary" }, undo { "Undo" }, redo { "Redo" };
+    FlatButton play { "Play" }, previous { "<" }, next { ">" }, world { "World" }, style { "Garage" }, fresh { "New world" }, varied { "Vary" }, sounds { "New sounds" }, undo { "Undo" }, redo { "Redo" };
     Choice bars { { "1", "2", "4" } };
     NumberBox swing, tempo, volume;
     MidiHandle midi { model };

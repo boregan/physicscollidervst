@@ -8,10 +8,10 @@ namespace collider
 constexpr int kObjects = 12, kBalls = 4, kCables = 16, kMaxCells = 64, kMaxEvents = 1024, kMaxFlights = 132;
 constexpr float kWorldW = 2.0f, kWorldH = 1.0f;
 
-enum Sound : uint8_t { Boom, Zap, Crack, Tick, Spray, Bleep, Squelch, Clang, Glitch, Drop, kSounds };
+enum Sound : uint8_t { Boom, Zap, Crack, Tick, Spray, Bleep, Squelch, Clang, Glitch, Drop, Knock, Warp, kSounds };
 inline const char* soundName (int s)
 {
-    static const char* n[] = { "Boom", "Zap", "Crack", "Tick", "Spray", "Bleep", "Squelch", "Clang", "Bubble", "Drop" };
+    static const char* n[] = { "Boom", "Zap", "Crack", "Tick", "Spray", "Bleep", "Squelch", "Clang", "Bubble", "Drop", "Knock", "Warp" };
     return n[s];
 }
 
@@ -20,8 +20,9 @@ constexpr int kKinds = 6;
 inline const char* kindName (int sound, int kind)
 {
     static const char* n[kSounds][kKinds - 1] = {
-        {}, { "Sherbet", "Chirp" }, { "Tight", "Clap", "Loose", "Flam" }, { "Pin", "Crisp", "Grain", "Long", "Open" }, {},
-        { "Toffee", "Jelly" }, {}, { "Chime", "Marble" }, { "Fizz", "Drip" }, {} };
+        { "Thump", "Stub" }, { "Sherbet", "Chirp" }, { "Tight", "Clap", "Loose", "Flam" }, { "Pin", "Crisp", "Grain", "Long", "Open" }, {},
+        { "Toffee", "Jelly" }, {}, { "Chime", "Marble" }, { "Fizz", "Drip" }, {},
+        { "Wood", "Tabla", "Rim", "Shaker", "Tin" }, { "Zip", "Suck", "Spring", "Crumble", "Gulp" } };
     return kind == 0 ? soundName (sound) : n[sound][kind - 1];
 }
 inline int kindCount (int sound) { int k = 1; while (k < kKinds && kindName (sound, k) != nullptr) ++k; return k; }
@@ -34,8 +35,13 @@ struct Object
     uint8_t sound = Boom, kind = 0;
     float x = 1, y = 0.5f, angle = 0, size = 0.14f;      // size: half length of a bar, radius of a disc
     float pitch = 0, decay = 0.5f, zap = 0.5f, fold = 0.2f, spread = 0, level = 0.75f;
+    uint32_t sample = 0;                                  // which loaded one-shot, 0 for none
+    float blend = 0;                                      // from the sample to the synth
     std::array<uint8_t, kMaxCells> cells {};              // per sixteenth: what the user decided about it
 };
+
+/** What to call a drum on screen. */
+inline const char* drumName (const Object& o) { return o.sample != 0 && o.blend < 0.5f ? soundName (o.sound) : kindName (o.sound, o.kind); }
 
 struct Ball
 {

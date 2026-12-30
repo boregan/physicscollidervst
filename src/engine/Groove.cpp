@@ -4,13 +4,13 @@ namespace collider
 {
 Object makeObject (int sound, float x, float y, float angle)
 {
-    static constexpr float fold[kSounds]   = { 0.15f, 0.12f, 0.15f, 0.05f, 0.1f, 0.28f, 0.3f, 0.08f, 0.12f, 0.35f };
-    static constexpr float spread[kSounds] = { 0, 0.4f, 0, 0, 0.3f, 0.8f, 0.6f, 0.4f, 0.7f, 0 };
-    static constexpr float level[kSounds]  = { 0.85f, 0.7f, 0.8f, 0.6f, 0.55f, 0.7f, 0.7f, 0.6f, 0.6f, 0.75f };
+    static constexpr float fold[kSounds]   = { 0.15f, 0.12f, 0.15f, 0.05f, 0.1f, 0.28f, 0.3f, 0.08f, 0.12f, 0.35f, 0.05f, 0.1f };
+    static constexpr float spread[kSounds] = { 0, 0.4f, 0, 0, 0.3f, 0.8f, 0.6f, 0.4f, 0.7f, 0, 0, 0 };
+    static constexpr float level[kSounds]  = { 0.85f, 0.7f, 0.8f, 0.6f, 0.55f, 0.7f, 0.7f, 0.6f, 0.6f, 0.75f, 0.7f, 0.65f };
     Object o;
     o.used = true;
     o.sound = (uint8_t) sound;
-    o.kind = sound == Crack || sound == Tick ? 2 : 0;
+    o.kind = sound == Crack || sound == Tick ? 2 : sound == Boom ? 1 : 0;
     o.x = x; o.y = y; o.angle = angle;
     o.fold = fold[sound]; o.spread = spread[sound]; o.level = level[sound];
     return o;
@@ -163,7 +163,32 @@ static void pickKinds (Scene& s, uint32_t seed)
             do o.kind = (uint8_t) (1 + rng.below (count - 1)); while (o.kind == lastTick);
             lastTick = o.kind;
         }
-        else if (count > 1) o.kind = (uint8_t) rng.below (count);
+        else if (o.sound != Boom && count > 1) o.kind = (uint8_t) rng.below (count);
+    }
+}
+
+void dress (Scene& s, uint32_t seed)
+{
+    pickKinds (s, seed);
+    Rng rng (seed * 71u + 29u);
+    std::array<bool, 12> taken {};
+    int turn = rng.below (2);
+    for (auto& o : s.objects)
+    {
+        if (! o.used) continue;
+        o.sample = 0; o.blend = 0;
+        if (o.sound == Boom) { o.kind = rng.next() < 0.6f ? 1 : 2; o.pitch = (float) (rng.below (3) - 1); o.decay = rng.range (0.42f, 0.58f); o.zap = 0.5f; o.fold = 0.1f; continue; }
+        if (roleOf (o.sound) != Perc && o.sound != Drop) continue;
+        // Alternate struck things with strange ones, never the same one twice
+        const bool warp = o.sound != Drop && (turn++ & 1) != 0;
+        int kind = 0;
+        for (int k = 0; k < 40; ++k) { kind = rng.below (6); if (! taken[(size_t) (kind + (warp ? 6 : 0))]) break; }
+        taken[(size_t) (kind + (warp ? 6 : 0))] = true;
+        const auto fresh = makeObject (warp ? Warp : Knock, o.x, o.y, o.angle);
+        o.sound = fresh.sound; o.kind = (uint8_t) kind; o.spread = 0; o.fold = fresh.fold;
+        o.level = warp ? 0.60f : 0.66f;
+        o.pitch = std::round (rng.bipolar() * 4.0f);
+        o.decay = rng.range (0.4f, 0.58f); o.zap = rng.range (0.4f, 0.65f);
     }
 }
 
@@ -226,7 +251,6 @@ Scene generate (int style, uint32_t seed, int bars)
             else if (o.sound == Tick)  { o.decay = rng.range (0.48f, 0.62f); o.level = 0.80f; }
             else if (o.sound == Spray) { o.decay = rng.range (0.60f, 0.75f); o.level = 0.75f; }
         }
-    pickKinds (s, seed);
     finish (s, style);
 
     // Patch it like a modular: one hit echoes into another drum, and one or two drums bend each other
@@ -235,6 +259,8 @@ Scene generate (int style, uint32_t seed, int bars)
     s.cables[0] = { true, true, (uint8_t) a, (uint8_t) b, rng.range (0.25f, 0.7f) };
     if (rng.next() < 0.7f) s.cables[1] = { true, false, 1, (uint8_t) pick (b), (float) (1 + 2 * rng.below (2)) / 7.0f };
     if (rng.next() < 0.5f) { a = pick (b); s.cables[2] = { true, true, (uint8_t) b, (uint8_t) a, rng.range (0.2f, 0.5f) }; }
+    dress (s, seed);
+    if (style == Garage) for (auto& o : s.objects) if (o.used && o.sound == Boom) o.kind = 1;       // the round one suits it best
     return s;
 }
 

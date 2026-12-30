@@ -3,6 +3,7 @@
 namespace collider
 {
 static constexpr int kChunk = 32;
+static constexpr float kMakeUp = 1.15f;
 
 void Engine::prepare (double sampleRate)
 {
@@ -10,6 +11,8 @@ void Engine::prepare (double sampleRate)
     factor = sampleRate > 60000 ? 2 : 4;
     for (auto& d : drums) d.prepare (sr * (float) factor);
     smear.prepare (sampleRate);
+    chamber.prepare (sr);
+    bus.prepare (sr);
     int size = 1;
     while (size < (int) (sr * 1.6f)) size <<= 1;
     echoL.assign ((size_t) size, 0.0f);
@@ -21,7 +24,8 @@ void Engine::reset()
 {
     for (auto& d : drums) d.kill();
     for (auto& ch : halvers) for (auto& h : ch) h.reset();
-    smear.reset(); chaos.reset();
+    smear.reset(); chaos.reset(); chamber.reset(); bus.reset();
+    glue = controls.glue; room = controls.room;
     std::fill (echoL.begin(), echoL.end(), 0.0f);
     std::fill (echoR.begin(), echoR.end(), 0.0f);
     echoPos = 0; echoTime = 0;
@@ -31,11 +35,12 @@ void Engine::reset()
     expected = -1; wasPlaying = false; dirty = true;
 }
 
-void Engine::setScene (const Scene& s)
+void Engine::setScene (const Scene& s, const Kit& k)
 {
     for (size_t i = 0; i < kObjects; ++i)
         if (! s.objects[i].used) drums[i].kill();
     scene = s;
+    kit = k;
     dirty = true;
 }
 
@@ -55,7 +60,7 @@ void Engine::fire (const Event& e)
 {
     const auto& o = scene.objects[e.object];
     if (! o.used || o.mute) return;
-    drums[e.object].trigger (o, e, { controls.zap, controls.fold, controls.length }, transpose, ++hitSeed * 7919u + e.object);
+    drums[e.object].trigger (o, e, { controls.zap, controls.fold, controls.length }, transpose, ++hitSeed * 7919u + e.object, kit[e.object]);
     const bool low = o.sound == Boom || o.sound == Drop;
     const float a = ((o.x / kWorldW * 2.0f - 1.0f) * (low ? 0.0f : 0.95f) + 1.0f) * kPi * 0.25f;
     panL[e.object] = std::cos (a) * 1.41421f;
@@ -139,7 +144,9 @@ void Engine::renderChunk (float* l, float* r, int n, double bpm)
     for (auto& c : scene.cables)
         if (c.used && c.modulate && drums[c.from].isActive() && drums[c.to].isActive()) patches[(size_t) patchCount++] = &c;
 
-    std::array<float, kChunk> lowBus {};
+    // Drums go through the room and the bus. Everything odd goes to the echo instead, and ducks under the kick.
+    auto isDrum = [] (int s) { return s == Crack || s == Tick || s == Spray || s == Knock; };
+    std::array<float, kChunk> lowBus {}, dryL {}, dryR {};
     float low = 0;
     for (int i = 0; i < kObjects; ++i)
         if (drums[(size_t) i].isActive() && scene.objects[(size_t) i].sound == Boom) low = std::max (low, drums[(size_t) i].level());
@@ -147,7 +154,7 @@ void Engine::renderChunk (float* l, float* r, int n, double bpm)
     for (int i = 0; i < n; ++i)
     {
         subDuck += (low - subDuck) * (low > subDuck ? 0.01f : 0.0008f);
-        float in[3][4] = {};
+        float in[5][4] = {};
         for (int s = 0; s < factor; ++s)
         {
             std::array<float, kObjects> patch {};
@@ -159,17 +166,17 @@ void Engine::renderChunk (float* l, float* r, int n, double bpm)
                 float v = drums[j].process (patch[j]);
                 if (scene.objects[j].sound == Drop) v *= 1.0f - 0.75f * std::min (1.0f, subDuck);   // the sub steps aside for the kick
                 if (scene.objects[j].sound == Boom) in[0][s] += v;
-                else { in[1][s] += v * panL[j]; in[2][s] += v * panR[j]; }
+                else { const int to = isDrum (scene.objects[j].sound) ? 1 : 3; in[to][s] += v * panL[j]; in[to + 1][s] += v * panR[j]; }
             }
         }
-        float out[3];
-        for (size_t ch = 0; ch < 3; ++ch)
+        float out[5];
+        for (size_t ch = 0; ch < 5; ++ch)
         {
             auto& h = halvers[ch];
             out[ch] = factor == 4 ? h[1].process (h[0].process (in[ch][0], in[ch][1]), h[0].process (in[ch][2], in[ch][3]))
                                   : h[0].process (in[ch][0], in[ch][1]);
         }
-        lowBus[(size_t) i] = out[0]; l[i] = out[1]; r[i] = out[2];
+        lowBus[(size_t) i] = out[0]; dryL[(size_t) i] = out[1]; dryR[(size_t) i] = out[2]; l[i] = out[3]; r[i] = out[4];
     }
 
     // Space: a dirty ping-pong echo in time with the song, feeding the smear. The kick stays dry and pushes it all down.
@@ -206,14 +213,19 @@ void Engine::renderChunk (float* l, float* r, int n, double bpm)
     for (int i = 0; i < n; ++i)
     {
         duck += (low - duck) * (low > duck ? 0.02f : 0.0006f);
-        const float fx = wet * (1.0f - 0.7f * std::min (1.0f, duck)), bed = 1.0f - 0.22f * std::min (1.0f, duck);
+        const float down = std::min (1.0f, duck), fx = wet * (1.0f - 0.7f * down), bed = 1.0f - 0.5f * down;
         gain += (gainT - gain) * 0.002f;
-        const float k = lowBus[(size_t) i];
-        float a = k + l[i] * bed + (wl[i] * 0.7f + el[i] * 0.8f) * fx;
-        float b = k + r[i] * bed + (wr[i] * 0.7f + er[i] * 0.8f) * fx;
+        glue += (controls.glue - glue) * 0.001f;
+        room += (controls.room - room) * 0.001f;
+        float dl = dryL[(size_t) i], dr = dryR[(size_t) i], rl = dl, rr = dr;
+        chamber.process (rl, rr);
+        dl += lowBus[(size_t) i] + rl * room * 0.55f; dr += lowBus[(size_t) i] + rr * room * 0.55f;
+        bus.process (dl, dr, glue);
+        float a = dl + l[i] * bed + (wl[i] * 0.7f + el[i] * 0.8f) * fx;
+        float b = dr + r[i] * bed + (wr[i] * 0.7f + er[i] * 0.8f) * fx;
         dcL += (a - dcL) * dcK; dcR += (b - dcR) * dcK;
-        a = std::tanh ((a - dcL) * 0.8f) * gain;
-        b = std::tanh ((b - dcR) * 0.8f) * gain;
+        a = std::tanh ((a - dcL) * kMakeUp) * gain;
+        b = std::tanh ((b - dcR) * kMakeUp) * gain;
         const float p = std::max (std::abs (a), std::abs (b));
         limiter = p > limiter ? p : limiter + (p - limiter) * release;
         const float g = limiter > 0.97f ? 0.97f / limiter : 1.0f;

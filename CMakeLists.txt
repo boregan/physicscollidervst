@@ -55,6 +55,7 @@ juce_add_binary_data(ColliderAssets NAMESPACE Assets SOURCES
 
 target_sources(TheCollider PRIVATE
     src/PluginProcessor.cpp
+    src/Samples.cpp
     src/engine/Engine.cpp
     src/engine/Groove.cpp
     src/engine/Scene.cpp
@@ -88,7 +89,7 @@ if(COLLIDER_BUILD_TESTS)
     target_include_directories(ColliderTests PRIVATE $<TARGET_PROPERTY:TheCollider,INCLUDE_DIRECTORIES>)
     target_compile_definitions(ColliderTests PRIVATE $<TARGET_PROPERTY:TheCollider,COMPILE_DEFINITIONS>)
     enable_testing()
-    foreach(group groove engine state speed)
+    foreach(group groove engine state samples speed)
         add_test(NAME ${group} COMMAND ColliderTests ${group})
     endforeach()
 endif()

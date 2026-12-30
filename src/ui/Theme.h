@@ -11,8 +11,9 @@ const Colour ink { 0xff0b0c0f }, panel { 0xff15171b }, well { 0xff08090b }, line
 inline Colour sound (int s)
 {
     static const Colour c[] = { Colour (0xffff4b33), Colour (0xffffd02e), Colour (0xffff6fb1), Colour (0xffb9c4d0), Colour (0xff7fa2ff),
-                                Colour (0xff2fe0b5), Colour (0xff9be23a), Colour (0xff5fd4ff), Colour (0xffc58bff), Colour (0xffff8a3c) };
-    return c[juce::jlimit (0, 9, s)];
+                                Colour (0xff2fe0b5), Colour (0xff9be23a), Colour (0xff5fd4ff), Colour (0xffc58bff), Colour (0xffff8a3c),
+                                Colour (0xffe8b27a), Colour (0xffb07cff) };
+    return c[juce::jlimit (0, 11, s)];
 }
 
 enum Weight { medium, semibold, bold };

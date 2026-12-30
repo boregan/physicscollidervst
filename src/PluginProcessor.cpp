@@ -19,6 +19,8 @@ static AudioProcessorValueTreeState::ParameterLayout makeLayout()
     percent (pid::smash, "Smash", 0);
     percent (pid::space, "Space", 0.3f);
     percent (pid::swing, "Swing", 0);
+    percent (pid::glue, "Glue", 0.5f);
+    percent (pid::room, "Room", 0.5f);
     layout.add (std::make_unique<AudioParameterFloat> (ParameterID { pid::tempo, 2 }, "Tempo", NormalisableRange<float> (60, 200, 0.1f), 140.0f,
         AudioParameterFloatAttributes().withStringFromValueFunction ([] (float v, int) { return String (v, 1); })));
     layout.add (std::make_unique<AudioParameterFloat> (ParameterID { pid::volume, 2 }, "Volume", NormalisableRange<float> (-48, 6, 0.1f, 2.0f), 0.0f,
@@ -33,12 +35,13 @@ ColliderProcessor::ColliderProcessor()
     auto raw = [this] (const char* id) { return state.getRawParameterValue (id); };
     pChaos = raw (pid::chaos); pZap = raw (pid::zap); pFold = raw (pid::fold); pLength = raw (pid::length); pSmash = raw (pid::smash);
     pSpace = raw (pid::space); pSwing = raw (pid::swing); pTempo = raw (pid::tempo); pVolume = raw (pid::volume);
+    pGlue = raw (pid::glue); pRoom = raw (pid::room);
     loadWorld (0);
 }
 
 collider::Controls ColliderProcessor::controls() const
 {
-    return { pChaos->load(), pZap->load(), pFold->load(), pLength->load(), pSmash->load(), pSpace->load(), pSwing->load(), pVolume->load() };
+    return { pChaos->load(), pZap->load(), pFold->load(), pLength->load(), pSmash->load(), pSpace->load(), pSwing->load(), pVolume->load(), pGlue->load(), pRoom->load() };
 }
 
 collider::Scene ColliderProcessor::getScene() const
@@ -49,15 +52,37 @@ collider::Scene ColliderProcessor::getScene() const
 
 void ColliderProcessor::setScene (const collider::Scene& s)
 {
+    // Read any new audio before taking the lock the audio thread also wants
+    collider::Kit fresh;
+    for (size_t i = 0; i < collider::kObjects; ++i) if (s.objects[i].used && s.objects[i].sample != 0) fresh[i] = samples.get (s.objects[i].sample);
     const SpinLock::ScopedLockType lock (sceneLock);
     scene = s;
+    std::swap (kit, fresh);
     version.fetch_add (1);
+}
+
+void ColliderProcessor::dress (collider::Scene& s, uint32_t seed)
+{
+    collider::dress (s, seed);
+    samples.dress (s, seed);
+}
+
+void ColliderProcessor::timerCallback()
+{
+    if (! samples.library->isReady()) return;
+    stopTimer();
+    auto s = getScene();
+    if (undressed == version.load()) samples.dress (s, 1);       // a fresh world nobody has touched yet
+    setScene (s);                                               // and look again for any samples a session couldn't find
 }
 
 void ColliderProcessor::loadWorld (int index)
 {
     const auto& w = collider::world (index);
-    setScene (collider::generate (w.style, w.seed));
+    auto s = collider::generate (w.style, w.seed);
+    samples.dress (s, w.seed);
+    setScene (s);
+    if (! samples.library->isReady()) { undressed = version.load(); startTimer (100); }
     auto set = [this] (const char* id, float v)
     {
         auto* p = state.getParameter (id);
@@ -75,7 +100,7 @@ void ColliderProcessor::prepareToPlay (double sampleRate, int block)
     scratch.assign ((size_t) jmax (1, block), 0.0f);
     engine.setControls (controls());
     engine.prepare (sampleRate);
-    engine.setScene (getScene());
+    { const SpinLock::ScopedLockType lock (sceneLock); engine.setScene (scene, kit); }
     audioVersion = version.load();
     freeBeat = 0;
 }
@@ -93,7 +118,7 @@ void ColliderProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer& mi
     {
         // Never wait for the UI: if it is mid-write, pick the change up next block
         const SpinLock::ScopedTryLockType lock (sceneLock);
-        if (lock.isLocked()) { engine.setScene (scene); audioVersion = version.load(); }
+        if (lock.isLocked()) { engine.setScene (scene, kit); audioVersion = version.load(); }
     }
     engine.setControls (controls());
 
@@ -147,7 +172,7 @@ void ColliderProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer& mi
 }
 
 //==============================================================================
-static ValueTree toTree (const collider::Scene& s)
+static ValueTree toTree (const collider::Scene& s, const SampleBank& samples)
 {
     ValueTree tree ("World");
     tree.setProperty ("bars", s.bars, nullptr);
@@ -164,7 +189,8 @@ static ValueTree toTree (const collider::Scene& s)
             String cells;
             for (auto c : o.cells) cells << String ((int) c);
             add ("Drum", i, { { "sound", o.sound }, { "kind", o.kind }, { "disc", o.disc }, { "mute", o.mute }, { "x", o.x }, { "y", o.y }, { "angle", o.angle }, { "size", o.size },
-                              { "pitch", o.pitch }, { "decay", o.decay }, { "zap", o.zap }, { "fold", o.fold }, { "spread", o.spread }, { "level", o.level }, { "cells", cells } });
+                              { "pitch", o.pitch }, { "decay", o.decay }, { "zap", o.zap }, { "fold", o.fold }, { "spread", o.spread }, { "level", o.level }, { "cells", cells },
+                              { "sample", samples.referenceOf (o.sample) }, { "blend", o.blend } });
         }
     for (int i = 0; i < collider::kBalls; ++i)
         if (const auto& b = s.balls[(size_t) i]; b.used)
@@ -176,7 +202,7 @@ static ValueTree toTree (const collider::Scene& s)
 }
 
 /** Everything is range-checked: a damaged session must not be able to crash the audio thread. */
-static collider::Scene fromTree (const ValueTree& tree)
+static collider::Scene fromTree (const ValueTree& tree, SampleBank& samples)
 {
     collider::Scene s;
     const int bars = tree.getProperty ("bars", 2);
@@ -200,6 +226,8 @@ static collider::Scene fromTree (const ValueTree& tree)
             o.angle = f ("angle", 0, -100, 100); o.size = f ("size", 0.14f, 0.03f, 0.5f);
             o.pitch = f ("pitch", 0, -24, 24); o.decay = f ("decay", 0.5f, 0, 1); o.zap = f ("zap", 0.5f, 0, 1);
             o.fold = f ("fold", 0.2f, 0, 1); o.spread = f ("spread", 0, 0, 1); o.level = f ("level", 0.75f, 0, 1);
+            o.blend = f ("blend", 0, 0, 1);
+            o.sample = samples.idOf (t.getProperty ("sample").toString());
             const auto cells = t.getProperty ("cells").toString();
             for (int i = 0; i < jmin (collider::kMaxCells, cells.length()); ++i) o.cells[(size_t) i] = (uint8_t) jlimit (0, 2, (int) (cells[i] - '0'));
             s.objects[(size_t) slot] = o;
@@ -218,7 +246,7 @@ void ColliderProcessor::getStateInformation (MemoryBlock& dest)
 {
     auto tree = state.copyState();
     tree.removeChild (tree.getChildWithName ("World"), nullptr);
-    tree.appendChild (toTree (getScene()), nullptr);
+    tree.appendChild (toTree (getScene(), samples), nullptr);
     if (auto xml = tree.createXml()) copyXmlToBinary (*xml, dest);
 }
 
@@ -229,7 +257,8 @@ void ColliderProcessor::setStateInformation (const void* data, int size)
     auto tree = ValueTree::fromXml (*xml);
     if (const auto w = tree.getChildWithName ("World"); w.isValid())
     {
-        setScene (fromTree (w));
+        setScene (fromTree (w, samples));
+        if (! samples.library->isReady()) startTimer (100);
         tree.removeChild (w, nullptr);
     }
     state.replaceState (tree);

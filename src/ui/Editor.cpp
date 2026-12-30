@@ -52,16 +52,18 @@ Console::Console (ColliderProcessor& p)
     for (auto& m : { M { pid::zap, "Zap", "How far every sound swoops as it lands", theme::sound (collider::Zap) },
                      M { pid::fold, "Fold", "Wavefolding: from clean sine to crackle", theme::sound (collider::Glitch) },
                      M { pid::length, "Length", "Tight clicks to long tails", theme::sound (collider::Bleep) },
+                     M { pid::room, "Room", "A small room around the drums", theme::sound (collider::Knock) },
                      M { pid::chaos, "Chaos", "Balls launch a little differently every loop", theme::sound (collider::Boom) },
                      M { pid::smash, "Smash", "Shatters hits into rolls. Automate it for fills", theme::sound (collider::Crack) },
-                     M { pid::space, "Space", "Echo and smear, ducked by the kick", theme::sound (collider::Spray) } })
+                     M { pid::space, "Space", "Echo and smear, ducked by the kick", theme::sound (collider::Spray) },
+                     M { pid::glue, "Glue", "Squeezes the drums into one kit, with a crushed copy underneath", theme::sound (collider::Tick) } })
     {
         auto* d = macros.add (new ParamDial (p.state, m.id, m.name, m.c, true));
         d->setTooltip (m.tip);
         addAndMakeVisible (d);
     }
 
-    for (Component* c : std::initializer_list<Component*> { &stage, &timeline, &inspector, &play, &previous, &next, &world, &style, &fresh, &varied, &undo, &redo, &bars, &swing, &tempo, &volume, &midi })
+    for (Component* c : std::initializer_list<Component*> { &stage, &timeline, &inspector, &play, &previous, &next, &world, &style, &fresh, &varied, &sounds, &undo, &redo, &bars, &swing, &tempo, &volume, &midi })
         addAndMakeVisible (c);
 
     swing.setTooltip ("Drags the hats and percussion behind the beat. Kick, snare and sub stay put");
@@ -73,7 +75,9 @@ Console::Console (ColliderProcessor& p)
     fresh.setTooltip ("Search for a new world whose collisions groove");
     fresh.onClick = [this]
     {
-        const auto s = collider::generate (styleIndex, (uint32_t) random.nextInt (1 << 24) + 1000u, model.scene.bars);
+        const auto seed = (uint32_t) random.nextInt (1 << 24) + 1000u;
+        auto s = collider::generate (styleIndex, seed, model.scene.bars);
+        processor.samples.dress (s, seed);
         model.edit (true, [&s] (collider::Scene& w) { w = s; });
         model.selection = {};
         setName ("Untitled", styleIndex);
@@ -82,6 +86,13 @@ Console::Console (ColliderProcessor& p)
     varied.onClick = [this]
     {
         const auto s = collider::vary (model.scene, (uint32_t) random.nextInt());
+        model.edit (true, [&s] (collider::Scene& w) { w = s; });
+    };
+    sounds.setTooltip ("Same beat, different drums");
+    sounds.onClick = [this]
+    {
+        auto s = model.scene;
+        processor.dress (s, (uint32_t) random.nextInt());
         model.edit (true, [&s] (collider::Scene& w) { w = s; });
     };
     undo.onClick = [this] { model.undo(); };
@@ -139,17 +150,17 @@ void Console::resized()
     h.removeFromLeft (128);
     auto put = [&h] (Component& c, int w, int gap = 6) { c.setBounds (h.removeFromLeft (w)); h.removeFromLeft (gap); };
     put (play, 46, 14);
-    put (previous, 28, 3); put (world, 140, 3); put (next, 28, 14);
-    put (style, 80, 3); put (fresh, 92, 3); put (varied, 58, 14);
-    put (undo, 32, 3); put (redo, 32, 14);
-    put (swing, 98, 4); put (tempo, 98, 4); put (volume, 88, 0);
+    put (previous, 28, 3); put (world, 122, 3); put (next, 28, 14);
+    put (style, 74, 3); put (fresh, 88, 3); put (varied, 46, 3); put (sounds, 92, 10);
+    put (undo, 28, 3); put (redo, 28, 10);
+    put (swing, 92, 4); put (tempo, 98, 4); put (volume, 88, 0);
     midi.setBounds (h.removeFromRight (94));
 
     stage.setBounds (12, 54, 908, 454);
     inspector.setBounds (930, 54, 258, 454);
     bars.setBounds (802, 518, 118, 26);
     timeline.setBounds (12, 550, 908, 202);
-    for (int i = 0; i < 6; ++i) macros[i]->setBounds (930 + (i % 3) * 86, 522 + (i / 3) * 116, 86, 112);
+    for (int i = 0; i < 8; ++i) macros[i]->setBounds (928 + (i % 4) * 66, 526 + (i / 4) * 114, 66, 106);
 }
 
 void Console::advance (float dt)
@@ -174,10 +185,10 @@ void Console::advance (float dt)
         any = jmax (any, model.flash[(size_t) i]);
         if (model.scene.objects[(size_t) i].sound == collider::Boom) kick = jmax (kick, model.flash[(size_t) i]);
     }
-    for (int i = 0; i < 6; ++i)
+    for (int i = 0; i < 8; ++i)
     {
         const float amount = (float) macros[i]->getValue();
-        const float drive = i == 5 ? jmin (1.0f, processor.telemetry().space.load() * 4.0f) : i == 3 ? kick : any;
+        const float drive = i == 6 ? jmin (1.0f, processor.telemetry().space.load() * 4.0f) : i == 4 || i == 7 ? kick : any;
         macros[i]->setHeat (drive * amount, model.time);
     }
     repaint (0, 0, 140, 50);

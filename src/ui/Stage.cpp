@@ -160,6 +160,28 @@ bool Stage::keyPressed (const KeyPress& k)
     return false;
 }
 
+/** A sample dropped on a drum goes onto that drum. Dropped in the open, it becomes a new one. */
+void Stage::filesDropped (const StringArray& files, int x, int y)
+{
+    ghostSound = -1;
+    auto& bank = model.processor.samples;
+    const File f (files[0]);
+    const int hits = bank.hitsIn (f);
+    if (hits == 0) return;
+    const auto id = bank.idOf (f.getFullPathName() + "|" + String (hits > 1 ? 1 : 0));
+    const auto under = find (P ((float) x, (float) y)).what;
+    if (under.kind == Selection::drum)
+    {
+        model.edit (true, [=] (Scene& s) { auto& o = s.objects[(size_t) under.index]; o.sample = id; o.blend = 0; });
+        model.selection = under;
+        model.processor.audition (under.index);
+        return;
+    }
+    auto o = makeObject (Knock, clampf ((float) x / scale(), 0.08f, kWorldW - 0.08f), clampf ((float) y / scale(), 0.08f, kWorldH - 0.08f), 0.6f);
+    o.sample = id;
+    model.addDrum (o);
+}
+
 void Stage::itemDropped (const SourceDetails& d)
 {
     ghostSound = -1;
@@ -397,7 +419,7 @@ void Stage::drawDrums (Graphics& g)
         const auto label = c - up * (o.disc ? 0.0f : 18.0f + 16.0f * std::abs (up.x));
         const auto box = Rectangle<float> (64, 18).withCentre (label);
         g.setColour (o.disc ? theme::text : col.interpolatedWith (theme::text, 0.35f));
-        g.drawText (kindName (o.sound, o.kind), box, Justification::centred, false);
+        g.drawText (drumName (o), box, Justification::centred, false);
     }
 }
 

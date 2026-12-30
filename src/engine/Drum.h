@@ -1,6 +1,8 @@
 #pragma once
 #include "Scene.h"
 #include "Burst.h"
+#include "Sample.h"
+#include "Strike.h"
 
 namespace collider
 {
@@ -33,7 +35,9 @@ inline const Recipe& recipe (int s, int kind)
         /* Squelch */ { 98,   1.0f, 1.0f, 0.8f, 26,  210,  120, 0.00f, 4,  0,    0,    260,  4.8f, 0.84f,0, 0.70f, true },   // gummy
         /* Clang   */ { 523,  3.5f, 0.9f, 0.1f, 10,  480,  130, 0.03f, 4,  0,    0,   2600,  1.0f, 0.3f, 0, 0.95f, true },   // glass
         /* Bubble  */ { 440,  1.0f, 0.4f, 1.0f, 70,  190,  80,  0.00f, 4,  0,    34,  2200,  2.4f, 0.5f, 0, 0.65f, true },
-        /* Drop    */ { 49,   1.0f, 0.35f,0.9f, 55,  620,  90,  0.00f, 4,  0,    0,    420,  2.8f, 0.3f, 0, 1.05f, true } }; // rubber sub
+        /* Drop    */ { 49,   1.0f, 0.35f,0.9f, 55,  620,  90,  0.00f, 4,  0,    0,    420,  2.8f, 0.3f, 0, 1.05f, true },    // rubber sub
+        /* Knock   */ { 172,  1.0f, 0.0f, 0.0f, 10,  100,  10,  0.00f, 4,  0,    0,   1000,  1.0f, 0.1f, 0, 1.00f, false },  // both built from Strike
+        /* Warp    */ { 150,  1.0f, 0.0f, 0.0f, 10,  100,  10,  0.00f, 4,  0,    0,   1000,  1.0f, 0.1f, 0, 1.00f, false } };
     //              hz    ratio  index sweep swMs  decMs modMs noise nMs  metal step  cut    oct  res   f  gain  tuned
     static constexpr Recipe candy[4][2] = {
         { { 523,  1.0f, 0.3f, 2.2f, 16,  120,  40,  0.10f, 5,  0,    0,   3200,  3.0f, 0.5f, 0, 0.72f, true },     // Zap: Sherbet, a quick fizzing ping
@@ -81,15 +85,17 @@ class Drum
 {
 public:
     void prepare (float oversampledRate) { sr = oversampledRate; kill(); }
-    void kill() { amp = mod = sweep = noiseEnv = 0; attack = 1; ic1 = ic2 = nz1 = last = residual = 0; active = false; }
+    void kill() { amp = mod = sweep = noiseEnv = 0; attack = 1; take.kill(); synth = false; ic1 = ic2 = nz1 = last = residual = 0; active = false; }
     bool isActive() const { return active; }
-    float level() const { return amp; }
+    float level() const { return std::max (synth ? amp : 0.0f, take.isPlaying() ? take.level() : 0.0f); }
     float output() const { return last; }
 
-    void trigger (const Object& o, const Event& e, const Macros& m, float transpose, uint32_t seed)
+    void trigger (const Object& o, const Event& e, const Macros& m, float transpose, uint32_t seed, const SamplePtr& sample = {})
     {
         r = &recipe (o.sound, o.kind);
         snap = burst (o.sound, o.kind);
+        hit = o.sound == Knock || o.sound == Warp ? &strike (o.sound == Warp, o.kind) : nullptr;
+        thump = o.sound == Boom && o.kind > 0;
         static constexpr float penta[] = { -12, -9, -7, -5, -2, 0, 3, 5, 7, 10, 12 };
         const float reach = o.spread * 5.49f;
         const int degree = (int) std::lround (clampf ((e.along * 2.0f - 1.0f) * reach, -5, 5));
@@ -115,6 +121,29 @@ public:
         if (snap != nullptr)
             voice.trigger (*snap, sr, std::exp2 (semis / 12.0f), len, zap, (e.timbre - 0.15f) * 0.5f, seed);
 
+        if (hit != nullptr) struck.trigger (*hit, sr, std::exp2 (semis / 12.0f), len, zap, (e.timbre - 0.15f) * 0.5f, seed);
+        if (thump)
+        {
+            // Two falls in pitch, one for the knock and one for the chest, over a body that holds and then lets go
+            time = 0; thumpLength = (o.kind == 2 ? 0.065f : 0.17f) * std::pow (len, 0.7f); thumpZap = zap;
+            thumpHz = (o.kind == 2 ? 57.0f : 47.0f) * std::exp2 ((o.pitch + e.pitch) / 12.0f);
+            gain = (o.kind == 2 ? 1.05f : 0.95f) * std::pow (e.velocity, 0.7f) * o.level * o.level * 1.4f; thumpNoise = 0;
+        }
+
+        const bool sampled = sample != nullptr && ! sample->data.empty();
+        const float mix = sampled ? clampf (o.blend, 0, 1) : 1.0f;
+        synth = mix > 0.001f;
+        gain *= std::sin (mix * kPi * 0.5f);
+        if (sampled && mix < 0.999f)
+        {
+            static constexpr float loud[kSounds] = { 1.0f, 0.5f, 0.75f, 0.36f, 0.36f, 0.5f, 0.5f, 0.5f, 0.5f, 0.9f, 0.42f, 0.42f };
+            takeGain = loud[o.sound] * std::cos (mix * kPi * 0.5f) * std::pow (e.velocity, 1.4f) * o.level * o.level * 1.6f;
+            const float more = std::max (0.0f, m.fold - 0.4f);
+            takeFold = 1.0f + 5.0f * o.fold * o.fold + 5.0f * more * more;
+            take.trigger (sample, sr, std::exp2 ((o.pitch + e.pitch + penta[degree + 5]) / 12.0f), len, zap, e.velocity);
+        }
+        else take.kill();
+
         residual = last;                        // a retrigger starts from silence; this carries the old value out smoothly
         phase = 0; modPhase = 0.25f; stepPhase = 1; stepMul = 1;
         amp = mod = sweep = noiseEnv = 1;
@@ -126,14 +155,55 @@ public:
     float process (float patch)
     {
         if (! active) return last = 0;
+        residual *= kResidual;
+        float out = residual;
+        if (synth) { out += tone (patch); if (amp < 1.0e-4f) synth = false; }
+        if (take.isPlaying())
+        {
+            const float x = take.process (patch);
+            out += (takeFold > 1.001f ? sine (std::tanh (x * 0.7f) * takeFold * 0.36f) * 1.1f : x) * takeGain;
+        }
+        last = out;
+        if (! synth && ! take.isPlaying() && std::abs (residual) < 1.0e-4f) { active = false; last = 0; }
+        return last;
+    }
+
+private:
+    /** The synthesised half. */
+    float tone (float patch)
+    {
+        if (hit != nullptr)
+        {
+            const float x = struck.process (patch);
+            amp = struck.level();
+            return sine (x * (1.0f + (fold - 1.0f) * 0.35f) * 0.25f) * trim * gain;
+        }
+        if (thump)
+        {
+            time += 1.0f / sr;
+            if (--countdown < 0)
+            {
+                countdown = 7;
+                const float z = 0.45f + 0.55f * thumpZap;
+                dt = std::min (thumpHz + 95.0f * z * std::exp (-time / 0.012f) + 38.0f * z * std::exp (-time / 0.045f), sr * 0.2f) / sr;
+                const float target = std::exp (-std::pow (time / thumpLength, 1.6f));
+                ampStep = (target - amp) * 0.125f;
+                noiseEnv = std::exp (-time / 0.0022f);
+                noiseK = 1.0f - std::exp (-2.0f * kPi * 6000.0f / sr);
+            }
+            amp = std::max (0.0f, amp + ampStep);
+            attack = std::min (1.0f, attack + attackStep);
+            phase += dt; phase -= std::floor (phase);
+            nz1 += (rng.bipolar() - nz1) * noiseK;
+            thumpNoise += (nz1 - thumpNoise) * 0.02f;
+            const float x = 1.9f * sine (phase + 0.05f + patch * 0.3f) * amp * attack + (nz1 - thumpNoise) * std::sqrt (sr / 48000.0f) * 0.9f * noiseEnv;
+            return std::tanh (x * (1.0f + (fold - 1.0f) * 0.15f)) * gain;
+        }
         if (snap != nullptr)
         {
             const float x = voice.process (patch);
             amp = voice.level();
-            residual *= kResidual;
-            last = sine (x * (1.0f + (fold - 1.0f) * 0.6f) * 0.25f) * trim * gain + residual;
-            if (amp < 1.0e-4f && std::abs (residual) < 1.0e-4f) { active = false; last = 0; }
-            return last;
+            return sine (x * (1.0f + (fold - 1.0f) * 0.6f) * 0.25f) * trim * gain;
         }
         if (--countdown < 0) control();
 
@@ -169,13 +239,9 @@ public:
         ic1 = 2.0f * v1 - ic1; ic2 = 2.0f * v2 - ic2;
         const float y = r->filter == 0 ? v2 : r->filter == 1 ? v1 * (0.6f + kq) + 0.35f * x : x - kq * v1 - v2;
 
-        residual *= kResidual;
-        last = y * amp * attack * gain + residual;
-        if (amp < 1.0e-4f && std::abs (residual) < 1.0e-4f) { active = false; last = 0; }
-        return last;
+        return y * amp * attack * gain;
     }
 
-private:
     void control()
     {
         countdown = 7;
@@ -195,6 +261,11 @@ private:
     }
 
     BurstVoice voice;
+    StrikeVoice struck;
+    SampleVoice take;
+    const Strike* hit = nullptr;
+    bool thump = false, synth = false;
+    float time = 0, thumpHz = 47, thumpLength = 0.17f, thumpZap = 1, thumpNoise = 0, ampStep = 0, takeGain = 1, takeFold = 1;
     const Burst* snap = nullptr;
     const Recipe* r = &recipe (0, 0);
     Rng rng;

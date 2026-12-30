@@ -2,7 +2,7 @@
 #include "Controls.h"
 
 /** The world itself. Everything here can be grabbed. */
-class Stage : public juce::Component, public juce::DragAndDropTarget
+class Stage : public juce::Component, public juce::DragAndDropTarget, public juce::FileDragAndDropTarget
 {
 public:
     explicit Stage (Model&);
@@ -20,6 +20,11 @@ public:
     void itemDragMove (const SourceDetails& d) override { ghost = d.localPosition.toFloat(); ghostSound = d.description; }
     void itemDragExit (const SourceDetails&) override { ghostSound = -1; }
     void itemDropped (const SourceDetails&) override;
+
+    bool isInterestedInFileDrag (const juce::StringArray& f) override { return f.size() > 0 && juce::File (f[0]).hasFileExtension ("wav;aif;aiff;flac;mp3"); }
+    void fileDragMove (const juce::StringArray&, int x, int y) override { ghost = { (float) x, (float) y }; ghostSound = collider::Knock; }
+    void fileDragExit (const juce::StringArray&) override { ghostSound = -1; }
+    void filesDropped (const juce::StringArray&, int, int) override;
 
     int lastSound = collider::Zap;
 

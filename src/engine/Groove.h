@@ -13,6 +13,9 @@ Scene generate (int style, uint32_t seed, int bars = 2);
 /** A sibling of an existing world: same drums, new angles and tweaked sounds. */
 Scene vary (const Scene&, uint32_t seed);
 
+/** New sounds for the same pattern: thumping kick, snares and hats, and percussion that isn't a tune. No bar moves. */
+void dress (Scene&, uint32_t seed);
+
 /** Default settings for a freshly placed drum. */
 Object makeObject (int sound, float x, float y, float angle);
 

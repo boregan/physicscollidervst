@@ -1,11 +1,12 @@
 #pragma once
 #include "Drum.h"
+#include "DrumBus.h"
 #include "Smear.h"
 #include <atomic>
 
 namespace collider
 {
-struct Controls { float chaos = 0, zap = 0.5f, fold = 0.35f, length = 0.5f, smash = 0, space = 0.3f, swing = 0, volumeDb = 0; };
+struct Controls { float chaos = 0, zap = 0.5f, fold = 0.35f, length = 0.5f, smash = 0, space = 0.3f, swing = 0, volumeDb = 0, glue = 0.5f, room = 0.5f; };
 
 struct Transport { bool playing = false; double beat = 0, bpm = 126; };
 
@@ -22,12 +23,15 @@ struct Telemetry
     std::atomic<uint32_t> scopeWrite { 0 };
 };
 
+/** The loaded one-shot for each drum, if it has one. */
+using Kit = std::array<SamplePtr, kObjects>;
+
 class Engine
 {
 public:
     void prepare (double sampleRate);
     void reset();
-    void setScene (const Scene& s);
+    void setScene (const Scene& s, const Kit& k = {});
     void setControls (const Controls& c) { controls = c; }
     void setTranspose (float semitones) { transpose = semitones; }
     void hit (int object, float velocity);                // MIDI or a click
@@ -43,6 +47,7 @@ private:
     void renderChunk (float* l, float* r, int n, double bpm);
 
     Scene scene;
+    Kit kit;
     Controls controls;
     Pattern pattern;
     Motion solved { -1, -1, 0 };
@@ -54,10 +59,13 @@ private:
 
     std::array<Drum, kObjects> drums;
     std::array<float, kObjects> panL {}, panR {};
-    std::array<std::array<Halver, 2>, 3> halvers;         // low drum, left, right; two stages
+    std::array<std::array<Halver, 2>, 5> halvers;         // kick, drums left and right, effects left and right; two stages
     int factor = 4;
     Chaos chaos;
     Smear smear;
+    Room chamber;
+    DrumBus bus;
+    float glue = 0.5f, room = 0.5f;
     std::vector<float> echoL, echoR;
     int echoPos = 0;
     float echoTime = 0, echoLpL = 0, echoLpR = 0, echoHpL = 0, echoHpR = 0;

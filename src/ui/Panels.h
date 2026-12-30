@@ -45,10 +45,17 @@ private:
     void field (Selection::Kind, const char* label, double lo, double hi, double reset, std::function<juce::String (double)> format,
                 std::function<float (const collider::Scene&, int)>, std::function<void (collider::Scene&, int, float)>);
     void rebuild();
+    void sampleMenu();
+    void chooseFile();
+    void chooseFolder();
+    void stepSample (int by);
+    void setSample (int drum, const juce::String& reference);
+    std::unique_ptr<juce::FileChooser> chooser;
+    int dressWhenRead = 0;
     Model& model;
     Selection shown { Selection::cable, -2 };
     juce::OwnedArray<SoundTile> tiles;
     std::vector<Field> fields;
-    FlatButton addBall { "Add a ball" }, soundButton { "Sound" }, kindButton { "Kind" }, muteButton { "Mute" }, removeButton { "Delete" }, copyButton { "Duplicate" };
+    FlatButton addBall { "Add a ball" }, soundButton { "Sound" }, kindButton { "Kind" }, sampleButton { "Sample" }, before { "<" }, after { ">" }, folder { "Use my samples" }, muteButton { "Mute" }, removeButton { "Delete" }, copyButton { "Duplicate" };
     Choice shape { { "Bar", "Disc" } }, kind { { "Triggers it", "Bends its pitch" } }, grid { { "1/8", "1/8T", "1/16", "1/16T", "1/32" } };
 };

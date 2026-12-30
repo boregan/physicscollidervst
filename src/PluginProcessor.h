@@ -1,14 +1,14 @@
 #pragma once
-#include "engine/Groove.h"
+#include "Samples.h"
 #include <juce_audio_utils/juce_audio_utils.h>
 
 namespace pid
 {
 inline constexpr const char *chaos = "chaos", *zap = "zap", *fold = "fold", *length = "length", *smash = "smash", *space = "space",
-                            *swing = "swing", *tempo = "tempo", *volume = "volume";
+                            *swing = "swing", *tempo = "tempo", *volume = "volume", *glue = "glue", *room = "room";
 }
 
-class ColliderProcessor : public juce::AudioProcessor
+class ColliderProcessor : public juce::AudioProcessor, private juce::Timer
 {
 public:
     ColliderProcessor();
@@ -40,6 +40,9 @@ public:
     void setScene (const collider::Scene&);
     uint32_t sceneVersion() const { return version.load(); }
     void loadWorld (int index);
+    /** Gives a world new sounds, using the user's samples where there are any. The pattern stays put. */
+    void dress (collider::Scene&, uint32_t seed);
+    SampleBank samples;
 
     collider::Controls controls() const;
     void audition (int object) { auditions.fetch_or (1u << object); }
@@ -52,6 +55,9 @@ public:
     juce::AudioProcessorValueTreeState state;
 
 private:
+    void timerCallback() override;
+    uint32_t undressed = 0;                       // the version still waiting for the sample folders to be read
+    collider::Kit kit;
     mutable juce::SpinLock sceneLock;
     collider::Scene scene;
     std::atomic<uint32_t> version { 1 };
@@ -61,7 +67,7 @@ private:
     collider::Engine engine;
     double freeBeat = 0;
     std::vector<float> scratch;
-    std::atomic<float> *pChaos, *pZap, *pFold, *pLength, *pSmash, *pSpace, *pSwing, *pTempo, *pVolume;
+    std::atomic<float> *pChaos, *pZap, *pFold, *pLength, *pSmash, *pSpace, *pSwing, *pTempo, *pVolume, *pGlue, *pRoom;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ColliderProcessor)
 };

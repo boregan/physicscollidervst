@@ -1,8 +1,9 @@
-// Headless checks.  ColliderTests <groove|engine|state|speed|sounds|shots DIR|wav DIR>
+// Headless checks.  ColliderTests <groove|engine|state|samples|speed|sounds|shots DIR|wav DIR> [sample folders]
 #include "PluginProcessor.h"
 #include "ui/Editor.h"
 #include <juce_dsp/juce_dsp.h>
 #include <iostream>
+#include <thread>
 
 using Buffer = juce::AudioBuffer<float>;
 using namespace collider;
@@ -200,9 +201,79 @@ static void testEngine()
         float e = 0; for (int i = 0; i < p.getNumSamples(); ++i) e = juce::jmax (e, std::abs (p.getSample (0, i) - q.getSample (0, i)));
         check (e > 0.05f, what + " changes the sound");
     };
-    for (auto* id : { pid::zap, pid::fold, pid::length, pid::chaos, pid::smash, pid::space, pid::swing, pid::volume })
+    for (auto* id : { pid::zap, pid::fold, pid::length, pid::chaos, pid::smash, pid::space, pid::swing, pid::volume, pid::glue, pid::room })
         differs ([id] (ColliderProcessor& p) { auto* q = p.state.getParameter (id); q->setValueNotifyingHost (q->getValue() < 0.5f ? 1.0f : 0.1f); }, id);
     differs ([] (ColliderProcessor& p) { auto s = p.getScene(); s.cables = {}; for (auto& c : s.cables) c.used = false; p.setScene (s); }, "removing the cables");
+}
+
+/** Points the shared library at a folder and waits for it to be read. */
+static void useFolder (const juce::File& f)
+{
+    juce::SharedResourcePointer<SampleLibrary> library;
+    library->addFolder (f);
+    for (int i = 0; i < 1000 && ! library->isReady(); ++i) juce::Thread::sleep (5);
+}
+
+static void testSamples()
+{
+    juce::SharedResourcePointer<SampleLibrary> library;
+    bool ok = true, useful = false;
+    ok &= SampleLibrary::groupOf ("Pack/HATS/MGFW-01_HT-041.wav", useful) == SampleLibrary::Hats && useful;
+    ok &= SampleLibrary::groupOf ("Pack/CLAPS SNARES/MGFW-01_CL-036.wav", useful) == SampleLibrary::Snares && useful;
+    ok &= SampleLibrary::groupOf ("AO 128 05/AO 128 33A.wav", useful) == SampleLibrary::Percs && useful;
+    ok &= SampleLibrary::groupOf ("Drums/909 Kick 3.wav", useful) == SampleLibrary::Kicks && useful;
+    SampleLibrary::groupOf ("Loops/Deep Bass 2.wav", useful); ok &= ! useful;
+    check (ok, "samples are sorted by name into kicks, snares, hats and percussion");
+
+    // A made-up pack: two snares, three hats and a loop of eight hits
+    const auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory).getNonexistentChildFile ("collider-test", "");
+    juce::Random random (3);
+    auto write = [&] (const juce::String& name, float seconds, int hits, float hz)
+    {
+        const auto f = dir.getChildFile (name); f.getParentDirectory().createDirectory();
+        Buffer b (2, (int) (seconds * 48000)); b.clear();
+        for (int h = 0; h < hits; ++h) for (int i = 0; i < 6000; ++i)
+        {
+            const int at = 480 + h * b.getNumSamples() / hits + i; if (at >= b.getNumSamples()) break;
+            const float v = 0.5f * std::exp (-(float) i / 900.0f) * (std::sin ((float) i * hz * 2.0f * kPi / 48000.0f) + 0.3f * (random.nextFloat() - 0.5f));
+            b.addSample (0, at, v); b.addSample (1, at, v);
+        }
+        std::unique_ptr<juce::OutputStream> o = std::make_unique<juce::FileOutputStream> (f);
+        if (auto w = juce::WavAudioFormat().createWriterFor (o, juce::AudioFormatWriterOptions().withSampleRate (48000).withNumChannels (2).withBitsPerSample (24))) w->writeFromAudioSampleBuffer (b, 0, b.getNumSamples());
+        return f;
+    };
+    write ("Snares/a.wav", 0.4f, 1, 400); write ("Snares/b.wav", 0.4f, 1, 500);
+    for (int i = 0; i < 3; ++i) write ("Hats/" + juce::String (i) + ".wav", 0.3f, 1, 6000);
+    const auto loop = write ("Loops/funk.wav", 2.0f, 8, 900);
+    useFolder (dir);
+
+    ColliderProcessor a, b;
+    check (library->total() == 6 && a.samples.hitsIn (loop) == 8 && a.samples.hitsIn (dir.getChildFile ("Snares/a.wav")) == 1, "a loop is cut into its " + juce::String (a.samples.hitsIn (loop)) + " hits, a one-shot is left whole");
+    a.loadWorld (0);
+    const auto s = a.getScene(), plain = generate (world (0).style, world (0).seed);
+    int sampled = 0; ok = true;
+    for (auto& o : s.objects) if (o.used) { sampled += o.sample != 0; if (o.sound == Crack || o.sound == Tick) ok &= o.sample != 0; }
+    static Pattern p, q; solve (s, {}, p); solve (plain, {}, q);
+    bool same = p.count == q.count; for (int i = 0; same && i < p.count; ++i) same = p.events[(size_t) i].at == q.events[(size_t) i].at && p.events[(size_t) i].object == q.events[(size_t) i].object;
+    check (ok && sampled >= 4 && same, juce::String (sampled) + " drums play samples, and the pattern is untouched");
+    Host h, k; h.tempo = k.tempo = 140;
+    juce::MemoryBlock d; a.getStateInformation (d); b.setStateInformation (d.getData(), (int) d.getSize());
+    const auto x = render (a, 48000, 512, 4, h), y = render (b, 48000, 512, 4, k);
+    float e = 0; for (int i = 0; i < x.getNumSamples(); ++i) e = juce::jmax (e, std::abs (x.getSample (0, i) - y.getSample (0, i)));
+    check (finite (x) && peak (x) > 0.3f && e < 1e-4f, "a session with samples sounds identical when reopened");
+
+    // Swapping sounds while the audio thread is busy with the old ones
+    std::atomic<bool> stop { false }; bool fine = true;
+    a.setPlayConfigDetails (0, 2, 48000, 128); Host live; a.setPlayHead (&live); a.prepareToPlay (48000, 128);
+    std::thread audio ([&] { while (! stop) { Buffer buffer (2, 128); juce::MidiBuffer m; a.processBlock (buffer, m); live.beat += 128 * 2.0 / 48000; fine &= finite (buffer); } });
+    for (int i = 0; i < 300; ++i) { auto t = a.getScene(); a.dress (t, (uint32_t) i); a.setScene (t); }
+    stop = true; audio.join(); a.setPlayHead (nullptr);
+    check (fine, "changing every sound 300 times while playing stays clean");
+
+    dir.deleteRecursively();
+    ColliderProcessor c; c.setStateInformation (d.getData(), (int) d.getSize());
+    Host gone; check (peak (render (c, 48000, 512, 2, gone)) > 0.2f, "missing samples fall back to the built-in drums");
+    library->forgetFolders();
 }
 
 static void testState()
@@ -275,7 +346,7 @@ static void shots (const juce::File& dir)
         Host h; h.tempo = 132; p.setPlayConfigDetails (0, 2, 48000, 800); p.setPlayHead (&h); p.prepareToPlay (48000, 800);
         std::unique_ptr<juce::AudioProcessorEditor> e (p.createEditor());
         auto& c = dynamic_cast<ColliderEditor&> (*e).getConsole();
-        if (w == 4) c.model.selection = { Selection::drum, 4 };
+        if (w == 4) c.model.selection = { Selection::drum, 1 };
         if (w == 9) c.model.selection = { Selection::ball, 0 };
         double ms = 0;
         for (int f = 0; f < 112; ++f)
@@ -304,7 +375,7 @@ static void demo (const juce::File& f, std::initializer_list<int> list)
 {
     ColliderProcessor p; Scene s; juce::MidiBuffer m; int n = 0;
     p.state.getParameter (pid::space)->setValueNotifyingHost (0);
-    for (int k : list) for (int kind = 1; kind < kindCount (k); ++kind, ++n)
+    for (int k : list) for (int kind = k == Knock || k == Warp ? 0 : 1; kind < kindCount (k); ++kind, ++n)
     {
         s.objects[(size_t) n] = makeObject (k, 1, 0.5f, 0); s.objects[(size_t) n].kind = (uint8_t) kind;
         for (int h = 0; h < 4; ++h) m.addEvent (juce::MidiMessage::noteOn (1, 36 + n, h & 1 ? 0.7f : 0.95f), (int) ((n * 1.4 + h * 0.25) * 48000));
@@ -324,15 +395,19 @@ static void wav (const juce::File& dir)
         save (dir.getChildFile (juce::String (world (w).name).replaceCharacter (' ', '-') + ".wav"), b);
     }
     demo (dir.getChildFile ("New-snares-and-hats.wav"), { Crack, Tick });
-    demo (dir.getChildFile ("New-ear-candy.wav"), { Zap, Bleep, Clang, Glitch });
+    demo (dir.getChildFile ("New-percussion.wav"), { Knock });
+    demo (dir.getChildFile ("New-effects.wav"), { Warp });
 }
 
 int main (int argc, char** argv)
 {
     juce::ScopedJuceInitialiser_GUI gui;
+    SampleLibrary::forTesting = true;
+    juce::SharedResourcePointer<SampleLibrary> keep;
+    for (int i = 3; i < argc; ++i) useFolder (juce::File (argv[i]));
     const juce::String mode = argc > 1 ? argv[1] : "groove";
     const auto dir = juce::File::getCurrentWorkingDirectory().getChildFile (argc > 2 ? argv[2] : "out");
-    if (mode == "groove") testGroove(); else if (mode == "engine") testEngine(); else if (mode == "state") testState();
+    if (mode == "groove") testGroove(); else if (mode == "engine") testEngine(); else if (mode == "state") testState(); else if (mode == "samples") testSamples();
     else if (mode == "speed") testSpeed(); else if (mode == "sounds") sounds(); else if (mode == "shots") shots (dir); else if (mode == "wav") wav (dir); else return 2;
     std::cout << (failures == 0 ? "all passed" : juce::String (failures) + " failed") << std::endl;
     return failures == 0 ? 0 : 1;
