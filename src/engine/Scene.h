@@ -15,12 +15,23 @@ inline const char* soundName (int s)
     return n[s];
 }
 
+/** Several sounds come in different kinds. Kind 0 is the plain one and carries the sound's own name. */
+constexpr int kKinds = 6;
+inline const char* kindName (int sound, int kind)
+{
+    static const char* n[kSounds][kKinds - 1] = {
+        {}, { "Sherbet", "Chirp" }, { "Tight", "Clap", "Loose", "Flam" }, { "Pin", "Crisp", "Grain", "Long", "Open" }, {},
+        { "Toffee", "Jelly" }, {}, { "Chime", "Marble" }, { "Fizz", "Drip" }, {} };
+    return kind == 0 ? soundName (sound) : n[sound][kind - 1];
+}
+inline int kindCount (int sound) { int k = 1; while (k < kKinds && kindName (sound, k) != nullptr) ++k; return k; }
+
 enum Cell : uint8_t { Follow, Pinned, Muted };
 
 struct Object
 {
     bool used = false, disc = false, mute = false;
-    uint8_t sound = Boom;
+    uint8_t sound = Boom, kind = 0;
     float x = 1, y = 0.5f, angle = 0, size = 0.14f;      // size: half length of a bar, radius of a disc
     float pitch = 0, decay = 0.5f, zap = 0.5f, fold = 0.2f, spread = 0, level = 0.75f;
     std::array<uint8_t, kMaxCells> cells {};              // per sixteenth: what the user decided about it

@@ -163,7 +163,7 @@ static void testEngine()
             ColliderProcessor p;
             for (auto* q : p.getParameters()) q->setValueNotifyingHost (r.nextFloat() < 0.4f ? (r.nextBool() ? 1.0f : 0.0f) : r.nextFloat());
             Scene s; s.bars = 1 << r.nextInt (3);
-            for (auto& o : s.objects) { o = makeObject (r.nextInt (kSounds), r.nextFloat() * 2, r.nextFloat(), r.nextFloat() * 6); o.disc = r.nextBool(); o.size = 0.04f + r.nextFloat() * 0.4f;
+            for (auto& o : s.objects) { o = makeObject (r.nextInt (kSounds), r.nextFloat() * 2, r.nextFloat(), r.nextFloat() * 6); o.disc = r.nextBool(); o.kind = (uint8_t) r.nextInt (kindCount (o.sound)); o.size = 0.04f + r.nextFloat() * 0.4f;
                 o.pitch = r.nextFloat() * 48 - 24; o.decay = r.nextFloat(); o.zap = r.nextFloat(); o.fold = r.nextFloat(); o.spread = r.nextFloat(); o.level = 1; }
             for (auto& b : s.balls) b = { true, r.nextFloat() * 2, r.nextFloat(), r.nextFloat() * 6, 0.1f + r.nextFloat(), (uint8_t) r.nextInt (kGrids) };
             for (auto& c : s.cables) c = { true, r.nextBool(), (uint8_t) r.nextInt (kObjects), (uint8_t) r.nextInt (kObjects), r.nextFloat() };
@@ -181,6 +181,18 @@ static void testEngine()
         check (b.getMagnitude (0, 4700) < 1e-5f && b.getMagnitude (4800, 9600) > 0.2f, "silent when stopped, and MIDI plays drums directly");
         Host h2; check (peak (render (p, 44100, 512, 2, h2, {}, 1)) > 0.1f, "mono output works");
     }
+    {
+        // Every kind of every sound has to speak, and stay close in level to its siblings
+        bool ok = true; juce::String worst;
+        for (int k = 0; k < kSounds; ++k) for (int kind = 0; kind < kindCount (k); ++kind)
+        {
+            ColliderProcessor p; Scene s; s.objects[0] = makeObject (k, 1, 0.5f, 0); s.objects[0].kind = (uint8_t) kind; p.setScene (s);
+            Host h; h.playing = false; juce::MidiBuffer m; m.addEvent (juce::MidiMessage::noteOn (1, 36, 0.9f), 0);
+            const auto b = render (p, 44100, 512, 0.4, h, m);
+            if (! finite (b) || peak (b) < 0.1f || peak (b) > 0.95f) { ok = false; worst << " " << kindName (k, kind) << " " << dB (peak (b)); }
+        }
+        check (ok, "every kind of drum speaks at a sensible level" + worst);
+    }
     auto differs = [] (std::function<void (ColliderProcessor&)> change, const juce::String& what)
     {
         ColliderProcessor a, b; change (b); Host x, y;
@@ -197,10 +209,10 @@ static void testState()
 {
     ColliderProcessor a, b;
     a.loadWorld (13);
-    auto s = a.getScene(); s.objects[2].cells[5] = Muted; s.objects[1].mute = true; s.bars = 4; a.setScene (s);
+    auto s = a.getScene(); s.objects[2].cells[5] = Muted; s.objects[1].mute = true; s.objects[2].kind = 4; s.bars = 4; a.setScene (s);
     juce::MemoryBlock d; a.getStateInformation (d); b.setStateInformation (d.getData(), (int) d.getSize());
     static Pattern p, q; const auto t = b.getScene(); solve (s, {}, p); solve (t, {}, q);
-    bool same = p.count == q.count && t.objects[1].mute && t.objects[2].cells[5] == Muted && t.bars == 4;
+    bool same = p.count == q.count && t.objects[1].mute && t.objects[2].kind == 4 && s.objects[2].sound == Tick && t.objects[2].cells[5] == Muted && t.bars == 4;
     for (int i = 0; same && i < p.count; ++i) same = p.events[(size_t) i].beat == q.events[(size_t) i].beat && p.events[(size_t) i].object == q.events[(size_t) i].object;
     for (int i = 0; i < a.getParameters().size(); ++i) same &= std::abs (a.getParameters()[i]->getValue() - b.getParameters()[i]->getValue()) < 1e-4f;
     check (same, "a saved session comes back with the identical pattern");
@@ -237,10 +249,10 @@ static void testSpeed()
 /** A numeric look at each drum: level, length and where its energy sits. */
 static void sounds()
 {
-    for (int k = 0; k < kSounds; ++k)
+    for (int k = 0; k < kSounds; ++k) for (int kind = 0; kind < kindCount (k); ++kind)
     {
         ColliderProcessor p; p.state.getParameter (pid::space)->setValueNotifyingHost (0);
-        Scene s; s.objects[0] = makeObject (k, 1, 0.5f, 0); p.setScene (s);
+        Scene s; s.objects[0] = makeObject (k, 1, 0.5f, 0); s.objects[0].kind = (uint8_t) kind; p.setScene (s);
         Host h; h.playing = false; juce::MidiBuffer m; m.addEvent (juce::MidiMessage::noteOn (1, 36, 0.9f), 0);
         const auto b = render (p, 48000, 512, 1.5, h, m);
         juce::dsp::FFT fft (14); std::vector<float> x (1 << 15);
@@ -249,7 +261,7 @@ static void sounds()
         double lo = 0, mid = 0, hi = 0, air = 0, sum = 0, cen = 0;
         for (int i = 1; i < 8192; ++i) { const double f = i * 48000.0 / 16384, e = x[(size_t) i] * x[(size_t) i]; sum += e; cen += e * f; (f < 150 ? lo : f < 2000 ? mid : f < 8000 ? hi : air) += e; }
         const float pk = peak (b); int end = 0; for (int i = 0; i < b.getNumSamples(); ++i) if (std::abs (b.getSample (0, i)) > pk * 0.03f) end = i;
-        std::cout << juce::String (soundName (k)).paddedRight (' ', 9) << " peak " << dB (pk) << " dB  length " << end / 48 << " ms  centre " << (int) (cen / sum) << " Hz  low/mid/high/air % "
+        std::cout << juce::String (soundName (k)).paddedRight (' ', 8) + juce::String (kindName (k, kind)).paddedRight (' ', 8) << " peak " << dB (pk) << " dB  length " << end / 48 << " ms  centre " << (int) (cen / sum) << " Hz  rms " << dB (b.getRMSLevel (0, 0, 9600)) << "  low/mid/high/air % "
                   << (int) (100 * lo / sum) << "/" << (int) (100 * mid / sum) << "/" << (int) (100 * hi / sum) << "/" << (int) (100 * air / sum) << std::endl;
     }
 }
@@ -279,6 +291,29 @@ static void shots (const juce::File& dir)
     }
 }
 
+static void save (const juce::File& f, const Buffer& b)
+{
+    f.deleteFile();
+    std::unique_ptr<juce::OutputStream> o = std::make_unique<juce::FileOutputStream> (f);
+    if (auto writer = juce::WavAudioFormat().createWriterFor (o, juce::AudioFormatWriterOptions().withSampleRate (48000).withNumChannels (2).withBitsPerSample (24)))
+        writer->writeFromAudioSampleBuffer (b, 0, b.getNumSamples());
+}
+
+/** Every kind of the given sounds, dry, four hits each. */
+static void demo (const juce::File& f, std::initializer_list<int> list)
+{
+    ColliderProcessor p; Scene s; juce::MidiBuffer m; int n = 0;
+    p.state.getParameter (pid::space)->setValueNotifyingHost (0);
+    for (int k : list) for (int kind = 1; kind < kindCount (k); ++kind, ++n)
+    {
+        s.objects[(size_t) n] = makeObject (k, 1, 0.5f, 0); s.objects[(size_t) n].kind = (uint8_t) kind;
+        for (int h = 0; h < 4; ++h) m.addEvent (juce::MidiMessage::noteOn (1, 36 + n, h & 1 ? 0.7f : 0.95f), (int) ((n * 1.4 + h * 0.25) * 48000));
+    }
+    p.setScene (s);
+    Host h; h.playing = false;
+    save (f, render (p, 48000, 512, n * 1.4 + 0.3, h, m));
+}
+
 static void wav (const juce::File& dir)
 {
     dir.createDirectory();
@@ -286,11 +321,10 @@ static void wav (const juce::File& dir)
     {
         ColliderProcessor p; p.loadWorld (w); Host h; h.tempo = styleTempo (world (w).style);
         const auto b = render (p, 48000, 512, 16 * 60.0 / h.tempo, h);
-        const auto f = dir.getChildFile (juce::String (world (w).name).replaceCharacter (' ', '-') + ".wav"); f.deleteFile();
-        std::unique_ptr<juce::OutputStream> o = std::make_unique<juce::FileOutputStream> (f);
-        if (auto writer = juce::WavAudioFormat().createWriterFor (o, juce::AudioFormatWriterOptions().withSampleRate (48000).withNumChannels (2).withBitsPerSample (24)))
-            writer->writeFromAudioSampleBuffer (b, 0, b.getNumSamples());
+        save (dir.getChildFile (juce::String (world (w).name).replaceCharacter (' ', '-') + ".wav"), b);
     }
+    demo (dir.getChildFile ("New-snares-and-hats.wav"), { Crack, Tick });
+    demo (dir.getChildFile ("New-ear-candy.wav"), { Zap, Bleep, Clang, Glitch });
 }
 
 int main (int argc, char** argv)

@@ -397,7 +397,7 @@ void Stage::drawDrums (Graphics& g)
         const auto label = c - up * (o.disc ? 0.0f : 18.0f + 16.0f * std::abs (up.x));
         const auto box = Rectangle<float> (64, 18).withCentre (label);
         g.setColour (o.disc ? theme::text : col.interpolatedWith (theme::text, 0.35f));
-        g.drawText (soundName (o.sound), box, Justification::centred, false);
+        g.drawText (kindName (o.sound, o.kind), box, Justification::centred, false);
     }
 }
 

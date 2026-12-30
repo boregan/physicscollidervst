@@ -49,6 +49,6 @@ private:
     Selection shown { Selection::cable, -2 };
     juce::OwnedArray<SoundTile> tiles;
     std::vector<Field> fields;
-    FlatButton addBall { "Add a ball" }, soundButton { "Sound" }, muteButton { "Mute" }, removeButton { "Delete" }, copyButton { "Duplicate" };
+    FlatButton addBall { "Add a ball" }, soundButton { "Sound" }, kindButton { "Kind" }, muteButton { "Mute" }, removeButton { "Delete" }, copyButton { "Duplicate" };
     Choice shape { { "Bar", "Disc" } }, kind { { "Triggers it", "Bends its pitch" } }, grid { { "1/8", "1/8T", "1/16", "1/16T", "1/32" } };
 };

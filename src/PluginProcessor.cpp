@@ -163,7 +163,7 @@ static ValueTree toTree (const collider::Scene& s)
         {
             String cells;
             for (auto c : o.cells) cells << String ((int) c);
-            add ("Drum", i, { { "sound", o.sound }, { "disc", o.disc }, { "mute", o.mute }, { "x", o.x }, { "y", o.y }, { "angle", o.angle }, { "size", o.size },
+            add ("Drum", i, { { "sound", o.sound }, { "kind", o.kind }, { "disc", o.disc }, { "mute", o.mute }, { "x", o.x }, { "y", o.y }, { "angle", o.angle }, { "size", o.size },
                               { "pitch", o.pitch }, { "decay", o.decay }, { "zap", o.zap }, { "fold", o.fold }, { "spread", o.spread }, { "level", o.level }, { "cells", cells } });
         }
     for (int i = 0; i < collider::kBalls; ++i)
@@ -194,6 +194,7 @@ static collider::Scene fromTree (const ValueTree& tree)
             collider::Object o;
             o.used = true;
             o.sound = (uint8_t) f ("sound", 0, 0, collider::kSounds - 1);
+            o.kind = (uint8_t) f ("kind", 0, 0, (float) (collider::kindCount (o.sound) - 1));
             o.disc = t.getProperty ("disc"); o.mute = t.getProperty ("mute");
             o.x = f ("x", 1, 0, collider::kWorldW); o.y = f ("y", 0.5f, 0, collider::kWorldH);
             o.angle = f ("angle", 0, -100, 100); o.size = f ("size", 0.14f, 0.03f, 0.5f);

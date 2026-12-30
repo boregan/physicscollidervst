@@ -1,5 +1,6 @@
 #pragma once
 #include "Scene.h"
+#include "Burst.h"
 
 namespace collider
 {
@@ -19,7 +20,7 @@ struct Recipe
     float cut, cutOct, res; int filter;                       // 0 low-pass gate, 1 band, 2 high
     float gain; bool tuned;
 };
-inline const Recipe& recipe (int s)
+inline const Recipe& recipe (int s, int kind)
 {
     static constexpr Recipe r[kSounds] = {
         //            hz    ratio  index sweep swMs  decMs modMs noise nMs  metal step  cut    oct  res   f  gain  tuned
@@ -33,7 +34,44 @@ inline const Recipe& recipe (int s)
         /* Clang   */ { 523,  3.5f, 0.9f, 0.1f, 10,  480,  130, 0.03f, 4,  0,    0,   2600,  1.0f, 0.3f, 0, 0.95f, true },   // glass
         /* Bubble  */ { 440,  1.0f, 0.4f, 1.0f, 70,  190,  80,  0.00f, 4,  0,    34,  2200,  2.4f, 0.5f, 0, 0.65f, true },
         /* Drop    */ { 49,   1.0f, 0.35f,0.9f, 55,  620,  90,  0.00f, 4,  0,    0,    420,  2.8f, 0.3f, 0, 1.05f, true } }; // rubber sub
+    //              hz    ratio  index sweep swMs  decMs modMs noise nMs  metal step  cut    oct  res   f  gain  tuned
+    static constexpr Recipe candy[4][2] = {
+        { { 523,  1.0f, 0.3f, 2.2f, 16,  120,  40,  0.10f, 5,  0,    0,   3200,  3.0f, 0.5f, 0, 0.72f, true },     // Zap: Sherbet, a quick fizzing ping
+          { 330,  1.0f, 0.2f,-1.9f, 38,  150,  60,  0.00f, 4,  0,    0,   2400,  3.0f, 0.4f, 0, 0.80f, true } },   // Zap: Chirp, swoops up instead of down
+        { { 196,  1.0f, 1.1f, 0.2f, 12,  300,  90,  0.00f, 4,  0,    0,    700,  3.6f, 0.35f,0, 0.85f, true },     // Bleep: Toffee, soft and chewy
+          { 262,  3.0f, 1.3f, 0.5f, 30,  190,  45,  0.00f, 4,  0,    0,   1200,  3.8f, 0.6f, 0, 0.72f, true } },   // Bleep: Jelly, wobbly and hollow
+        { { 698,  2.76f,0.8f, 0.0f, 10,  700,  220, 0.00f, 4,  0,    0,   3400,  1.2f, 0.2f, 0, 0.80f, true },     // Clang: Chime
+          { 880,  1.41f,1.2f, 0.4f, 6,   70,   18,  0.12f, 3,  0,    0,   4200,  1.6f, 0.3f, 0, 1.05f, true } },   // Clang: Marble, two glass balls touching
+        { { 587,  1.0f, 0.5f, 0.6f, 60,  170,  60,  0.25f, 60, 0,    72,  3600,  2.0f, 0.5f, 0, 0.72f, true },     // Bubble: Fizz
+          { 520,  1.0f, 0.1f,-1.4f, 26,  85,   30,  0.00f, 4,  0,    0,   3000,  2.4f, 0.3f, 0, 0.95f, true } } }; // Bubble: Drip
+    if (kind > 0)
+    {
+        if (s == Zap)    return candy[0][kind - 1];
+        if (s == Bleep)  return candy[1][kind - 1];
+        if (s == Clang)  return candy[2][kind - 1];
+        if (s == Glitch) return candy[3][kind - 1];
+    }
     return r[s];
+}
+
+/** Burst-built kinds of Crack and Tick, or null when the drum is made by the oscillator above.
+    Each was fitted to the average of a family of real one-shots, not to any single recording. */
+inline const Burst* burst (int s, int kind)
+{
+    //               metal   Hz   hits gap  burst  tail  tailMs gate   cut   sweep swMs  q     top   body  bodyHz bodyMs click gain
+    static constexpr Burst cracks[] = {
+        /* Tight  */ { 0.1417f, 518.5f, 1, 5.871f, 12.52f, 0.3021f, 345.4f, 72.58f, 1889, 0.01052f, 9.951f, 0.4013f, 1.468e+04f, 0.6275f, 281.6f, 20.11f, 2.455f, 1.072f },
+        /* Clap   */ { 0.1665f, 383, 5, 8.503f, 8.271f, 0.5476f, 346.5f, 135, 1270, 1.7f, 14, 0.4171f, 1.074e+04f, 0.2118f, 290.8f, 89.24f, 0.5458f, 1.135f },
+        /* Loose  */ { 0.1936f, 535.7f, 5, 9.639f, 16.03f, 0.6893f, 362, 216.6f, 1307, 0.8288f, 31.44f, 0.4515f, 1.311e+04f, 0.2509f, 242.9f, 74.27f, 1.651f, 0.902f },
+        /* Flam   */ { 0.1077f, 593.1f, 6, 13.12f, 40.73f, 0.7763f, 335.7f, 196.9f, 1018, 0.5102f, 14.34f, 0.462f, 1.271e+04f, 0.2243f, 181.2f, 16.9f, 0.9847f, 0.933f } };
+    static constexpr Burst ticks[] = {
+        /* Pin    */ { 0.3496f, 580.9f, 3, 8.15f, 59.3f, 0.1884f, 561.5f, 239.8f, 6050, 0.3349f, 35.36f, 1.001f, 1.545e+04f, 0.1488f, 278.2f, 25.36f, 1.397f, 0.75f },
+        /* Crisp  */ { 0.7146f, 319.7f, 2, 8.332f, 26.46f, 0.8241f, 216.9f, 191, 7745, 0.5934f, 17.52f, 0.6935f, 1.567e+04f, 0.06097f, 252.3f, 29.5f, 1.588f, 0.861f },
+        /* Grain  */ { 0.5614f, 315.4f, 3, 11.21f, 17.69f, 0.6216f, 465.1f, 212.8f, 7940, 0.9368f, 18.43f, 0.8264f, 5182, 0.0862f, 275.5f, 7.232f, 2.067f, 1.95f },
+        /* Long   */ { 0.8464f, 316.1f, 3, 9.398f, 37.31f, 0.8373f, 598, 227.4f, 9601, 0.5997f, 5.414f, 0.6351f, 8717, 0.05692f, 233.8f, 37.53f, 0.991f, 0.891f },
+        /* Open   */ { 0.5588f, 305.2f, 2, 6.922f, 4.983f, 0.7126f, 827.2f, 221.2f, 6701, 0.9609f, 19.07f, 0.507f, 5766, 0.1118f, 388.3f, 19.28f, 0.117f, 0.733f } };
+    if (kind == 0) return nullptr;
+    return s == Crack ? &cracks[kind - 1] : s == Tick ? &ticks[kind - 1] : nullptr;
 }
 
 struct Macros { float zap = 0.5f, fold = 0.35f, length = 0.5f; };
@@ -50,7 +88,8 @@ public:
 
     void trigger (const Object& o, const Event& e, const Macros& m, float transpose, uint32_t seed)
     {
-        r = &recipe (o.sound);
+        r = &recipe (o.sound, o.kind);
+        snap = burst (o.sound, o.kind);
         static constexpr float penta[] = { -12, -9, -7, -5, -2, 0, 3, 5, 7, 10, 12 };
         const float reach = o.spread * 5.49f;
         const int degree = (int) std::lround (clampf ((e.along * 2.0f - 1.0f) * reach, -5, 5));
@@ -73,6 +112,9 @@ public:
         kResidual = k (4.0f);
         attackStep = 1.0f / (0.0004f * sr);
 
+        if (snap != nullptr)
+            voice.trigger (*snap, sr, std::exp2 (semis / 12.0f), len, zap, (e.timbre - 0.15f) * 0.5f, seed);
+
         residual = last;                        // a retrigger starts from silence; this carries the old value out smoothly
         phase = 0; modPhase = 0.25f; stepPhase = 1; stepMul = 1;
         amp = mod = sweep = noiseEnv = 1;
@@ -84,6 +126,15 @@ public:
     float process (float patch)
     {
         if (! active) return last = 0;
+        if (snap != nullptr)
+        {
+            const float x = voice.process (patch);
+            amp = voice.level();
+            residual *= kResidual;
+            last = sine (x * (1.0f + (fold - 1.0f) * 0.6f) * 0.25f) * trim * gain + residual;
+            if (amp < 1.0e-4f && std::abs (residual) < 1.0e-4f) { active = false; last = 0; }
+            return last;
+        }
         if (--countdown < 0) control();
 
         amp *= kAmp; mod *= kMod; noiseEnv *= kNoise;
@@ -143,7 +194,9 @@ private:
         noiseBoost = std::sqrt (sr / 48000.0f);
     }
 
-    const Recipe* r = &recipe (0);
+    BurstVoice voice;
+    const Burst* snap = nullptr;
+    const Recipe* r = &recipe (0, 0);
     Rng rng;
     float sr = 192000, hz = 50, sweepOct = 0, index = 0, fold = 1, trim = 1, gain = 1;
     float kAmp = 0, kMod = 0, kSweep = 0, kNoise = 0, kResidual = 0, attackStep = 1;

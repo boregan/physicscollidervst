@@ -64,7 +64,7 @@ void Timeline::paint (Graphics& g)
         g.fillRect (0.0f, y, 4.0f + 7.0f * f, h - 2);
         g.setColour (theme::text.withAlpha (o.mute ? 0.4f : 1.0f));
         g.setFont (theme::font (jmin (16.0f, h), theme::semibold));
-        g.drawText (soundName (o.sound), Rectangle<float> (16, y, labelWidth - 18, h - 2), Justification::centredLeft, false);
+        g.drawText (kindName (o.sound, o.kind), Rectangle<float> (16, y, labelWidth - 18, h - 2), Justification::centredLeft, false);
         for (int k = 0; k < cells; ++k)
         {
             const Rectangle<float> box (labelWidth + (float) k * w, y, w - 1.5f, h - 2);
@@ -150,7 +150,7 @@ Inspector::Inspector (Model& m) : model (m)
         return c.modulate ? String (roundToInt (v * 100)) + "%" : String (c.delaySixteenths()) + "/16 later";
     };
 
-    for (Component* c : std::initializer_list<Component*> { &addBall, &soundButton, &muteButton, &removeButton, &copyButton, &shape, &kind, &grid }) addAndMakeVisible (c);
+    for (Component* c : std::initializer_list<Component*> { &addBall, &soundButton, &kindButton, &muteButton, &removeButton, &copyButton, &shape, &kind, &grid }) addAndMakeVisible (c);
     addBall.onClick = [this] { model.addBall(); };
     removeButton.onClick = [this] { model.remove (model.selection); };
     copyButton.onClick = [this]
@@ -175,8 +175,23 @@ Inspector::Inspector (Model& m) : model (m)
             {
                 auto& o = s.objects[(size_t) i];
                 const auto fresh = makeObject (r - 1, o.x, o.y, o.angle);
-                o.sound = fresh.sound; o.fold = fresh.fold; o.spread = fresh.spread; o.level = fresh.level; o.zap = fresh.zap; o.decay = fresh.decay;
+                o.sound = fresh.sound; o.kind = fresh.kind; o.fold = fresh.fold; o.spread = fresh.spread; o.level = fresh.level; o.zap = fresh.zap; o.decay = fresh.decay;
             });
+            safe->model.processor.audition (i);
+        });
+    };
+    kindButton.setTooltip ("Pick a different character for this drum");
+    kindButton.onClick = [this]
+    {
+        PopupMenu menu;
+        menu.setLookAndFeel (&getLookAndFeel());
+        const int i = model.selection.index;
+        const auto& o = model.scene.objects[(size_t) i];
+        for (int k = 0; k < kindCount (o.sound); ++k) menu.addItem (k + 1, kindName (o.sound, k), true, k == o.kind);
+        menu.showMenuAsync (PopupMenu::Options().withTargetComponent (kindButton), [safe = SafePointer<Inspector> (this), i, sound = o.sound] (int r)
+        {
+            if (r == 0 || safe == nullptr || ! safe->model.scene.objects[(size_t) i].used || safe->model.scene.objects[(size_t) i].sound != sound) return;
+            safe->model.edit (true, [=] (Scene& s) { s.objects[(size_t) i].kind = (uint8_t) (r - 1); });
             safe->model.processor.audition (i);
         });
     };
@@ -217,7 +232,7 @@ void Inspector::rebuild()
     for (auto* t : tiles) t->setVisible (k == Selection::nothing);
     for (auto& f : fields) f.dial->setVisible (f.kind == k);
     addBall.setVisible (k == Selection::nothing);
-    soundButton.setVisible (k == Selection::drum); muteButton.setVisible (k == Selection::drum); copyButton.setVisible (k == Selection::drum); shape.setVisible (k == Selection::drum);
+    soundButton.setVisible (k == Selection::drum); kindButton.setVisible (k == Selection::drum); muteButton.setVisible (k == Selection::drum); copyButton.setVisible (k == Selection::drum); shape.setVisible (k == Selection::drum);
     removeButton.setVisible (k != Selection::nothing);
     kind.setVisible (k == Selection::cable); grid.setVisible (k == Selection::ball);
     resized();
@@ -242,6 +257,9 @@ void Inspector::tick()
         shape.colour = theme::sound (o.sound);
         shape.set (o.disc ? 1 : 0);
         if (soundButton.getName() != soundName (o.sound)) { soundButton.setName (soundName (o.sound)); soundButton.repaint(); }
+        const String kindText = String ("Kind:  ") + kindName (o.sound, o.kind);
+        if (kindButton.getName() != kindText) { kindButton.setName (kindText); kindButton.repaint(); repaint(); }
+        kindButton.setEnabled (kindCount (o.sound) > 1);
         muteButton.setToggleState (o.mute, dontSendNotification);
     }
     if (shown.kind == Selection::ball) grid.set (s.balls[(size_t) i].grid);
@@ -266,6 +284,8 @@ void Inspector::resized()
     {
         auto top = a.removeFromTop (32);
         soundButton.setBounds (top.removeFromLeft (top.getWidth() / 2 - 4)); top.removeFromLeft (8); shape.setBounds (top);
+        a.removeFromTop (6);
+        kindButton.setBounds (a.removeFromTop (30));
         a.removeFromTop (10);
         auto bottom = a.removeFromBottom (32);
         muteButton.setBounds (bottom.removeFromLeft (bottom.getWidth() / 2 - 4)); bottom.removeFromLeft (8); copyButton.setBounds (bottom);

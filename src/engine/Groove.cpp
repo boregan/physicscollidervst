@@ -10,6 +10,7 @@ Object makeObject (int sound, float x, float y, float angle)
     Object o;
     o.used = true;
     o.sound = (uint8_t) sound;
+    o.kind = sound == Crack || sound == Tick ? 2 : 0;
     o.x = x; o.y = y; o.angle = angle;
     o.fold = fold[sound]; o.spread = spread[sound]; o.level = level[sound];
     return o;
@@ -137,7 +138,7 @@ void finish (Scene& s, int style)
 void flavour (Object& o, Rng& rng, float amount)
 {
     static constexpr float keys[] = { 0, 0, 3, 5, 7, -5, 10, -2 };
-    const auto& r = recipe (o.sound);
+    const auto& r = recipe (o.sound, o.kind);
     if (r.tuned) o.pitch = keys[rng.below (8)] + (o.sound == Drop ? 0.0f : 12.0f * (float) (rng.below (3) - 1));
     else o.pitch = std::round (rng.bipolar() * (o.sound == Boom ? 2.0f : 5.0f));
     o.decay = clampf (o.decay + rng.bipolar() * 0.22f * amount, 0.1f, 0.9f);
@@ -146,13 +147,33 @@ void flavour (Object& o, Rng& rng, float amount)
 }
 }
 
+/** Its own dice, so choosing kinds never disturbs the pattern. Two hats in one world always differ. */
+static void pickKinds (Scene& s, uint32_t seed)
+{
+    Rng rng (seed * 53u + 11u);
+    int lastTick = 0;
+    for (auto& o : s.objects)
+    {
+        if (! o.used) continue;
+        const int count = kindCount (o.sound);
+        o.kind = 0;
+        if (o.sound == Crack) o.kind = (uint8_t) (1 + rng.below (count - 1));
+        else if (o.sound == Tick)
+        {
+            do o.kind = (uint8_t) (1 + rng.below (count - 1)); while (o.kind == lastTick);
+            lastTick = o.kind;
+        }
+        else if (count > 1) o.kind = (uint8_t) rng.below (count);
+    }
+}
+
 Scene generate (int style, uint32_t seed, int bars)
 {
     Rng rng (seed * 97u + (uint32_t) style * 13u + 5u);
     Scene s;
     s.bars = bars;
     static constexpr uint8_t kits[kStyles][9] = {
-        { Boom, Crack, Tick, Drop, Bleep, Zap, Glitch, Spray, Clang },
+        { Boom, Crack, Tick, Drop, Bleep, Zap, Glitch, Tick, Clang },
         { Boom, Crack, Tick, Zap, Bleep, Squelch, Glitch, Tick, Zap },
         { Boom, Crack, Tick, Squelch, Zap, Spray, Bleep, Clang, Tick },
         { Boom, Crack, Tick, Glitch, Zap, Clang, Bleep, Tick, Crack },
@@ -202,9 +223,10 @@ Scene generate (int style, uint32_t seed, int bars)
             if (o.sound == Drop) { o.decay = rng.range (0.88f, 0.96f); o.level = 0.9f; o.fold = std::min (o.fold, 0.35f); }
             else if (roleOf (o.sound) == Perc) o.level *= 0.74f;
             // Long, breathy hats fill the top end
-            else if (o.sound == Tick)  { o.decay = rng.range (0.80f, 0.92f); o.level = 0.95f; }
+            else if (o.sound == Tick)  { o.decay = rng.range (0.48f, 0.62f); o.level = 0.80f; }
             else if (o.sound == Spray) { o.decay = rng.range (0.60f, 0.75f); o.level = 0.75f; }
         }
+    pickKinds (s, seed);
     finish (s, style);
 
     // Patch it like a modular: one hit echoes into another drum, and one or two drums bend each other
