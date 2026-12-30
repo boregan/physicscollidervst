@@ -61,6 +61,6 @@ private:
     std::vector<float> echoL, echoR;
     int echoPos = 0;
     float echoTime = 0, echoLpL = 0, echoLpR = 0, echoHpL = 0, echoHpR = 0;
-    float sr = 48000, duck = 0, limiter = 0, gain = 1, dcL = 0, dcR = 0, space = 0;
+    float sr = 48000, duck = 0, subDuck = 0, limiter = 0, gain = 1, dcL = 0, dcR = 0, space = 0;
 };
 }

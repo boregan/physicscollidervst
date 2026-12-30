@@ -17,29 +17,30 @@ Object makeObject (int sound, float x, float y, float angle)
 
 namespace
 {
-enum Role { Kick, Snare, Hat, Perc };
+enum Role { Kick, Snare, Hat, Perc, Bass, kRoles };
 Role roleOf (int s)
 {
     if (s == Boom) return Kick;
     if (s == Crack) return Snare;
     if (s == Tick || s == Spray) return Hat;
+    if (s == Drop) return Bass;
     return Perc;
 }
 
 // X must land here, x good, . fine, - wrong
-const char* templates[kStyles][4] = {
-    { "X--..--x-.X-.-.-", "----X--.-x--X--x", ".xX..xXx.xX..xXx", "x..x..xx...x..x." },   // garage: 2-step, shuffled, room to breathe
-    { "X--x--X-..X---x-", "----X-------X--.", "x.x.x.x.x.x.x.xx", "..x..x.x..x..x.x" },   // electro
-    { "X---X---X---X---", "----x-------X---", ".-X.-.X.-.X.-.X.", "..x..x..x..x..x." },   // techno
-    { "X-x-------X--x--", "----X--x-x--X--x", "x.x.x.xxx.x.x.x.", ".x.x..x..x.x..x." },   // broken
-    { "X-----x---.x----", "--------X-----.x", "x.xxx.x.x.x.xxx.", "...x..x..x....x." },   // halftime
-    { "X------.--X-----", "----X-------X---", "..x...x...x...x.", "...x..x....x..x." } }; // dub
+const char* templates[kStyles][5] = {
+    { "X--..--x-.X-.-.-", "----X--.----X--.", "x.X.x.X.x.X.x.X.", "...x..x....x..x.", "X--x--x---X--x--" },   // garage: nearly straight, quiet sixteenths, held sub
+    { "X--x--X-..X---x-", "----X-------X--.", "x.x.x.x.x.x.x.xx", "..x..x.x..x..x.x", "..x..x.x..x..x.x" },   // electro
+    { "X---X---X---X---", "----x-------X---", ".-X.-.X.-.X.-.X.", "..x..x..x..x..x.", "..x..x..x..x..x." },   // techno
+    { "X-x-------X--x--", "----X--x-x--X--x", "x.x.x.xxx.x.x.x.", ".x.x..x..x.x..x.", ".x.x..x..x.x..x." },   // broken
+    { "X-----x---.x----", "--------X-----.x", "x.xxx.x.x.x.xxx.", "...x..x..x....x.", "...x..x..x....x." },   // halftime
+    { "X------.--X-----", "----X-------X---", "..x...x...x...x.", "...x..x....x..x.", "...x..x....x..x." } }; // dub
 
 float score (const Scene& s, int style, Pattern& p)
 {
     solve (s, {}, p);
     const int cells = s.cells();
-    std::array<std::array<bool, kMaxCells>, 4> on {};
+    std::array<std::array<bool, kMaxCells>, kRoles> on {};
     std::array<int, kObjects> hits {};
     float total = 0;
     for (int i = 0; i < p.count; ++i)
@@ -54,7 +55,7 @@ float score (const Scene& s, int style, Pattern& p)
         const float w = role == Kick || role == Snare ? 1.6f : 1.0f;
         total += w * (c == 'X' ? 3.0f : c == 'x' ? 1.4f : c == '.' ? (role == Kick || role == Snare ? -0.9f : -0.25f) : -2.2f);
     }
-    for (int r = 0; r < 4; ++r)
+    for (int r = 0; r < kRoles; ++r)
         for (int c = 0; c < cells; ++c)
             if (templates[style][r][c % 16] == 'X' && ! on[(size_t) r][(size_t) c]) total -= 1.5f;
     for (int i = 0; i < kObjects; ++i)
@@ -114,8 +115,9 @@ void finish (Scene& s, int style)
     static thread_local Pattern p;
     for (auto& o : s.objects) o.cells.fill (Follow);
     solve (s, {}, p);
-    for (Role role : { Kick, Snare, Hat })
+    for (Role role : { Kick, Snare, Hat, Bass })
     {
+        if (role == Bass && style != Garage) continue;
         int first = -1;
         for (int i = 0; i < kObjects; ++i)
             if (s.objects[(size_t) i].used && roleOf (s.objects[(size_t) i].sound) == role && first < 0) first = i;
@@ -193,6 +195,16 @@ Scene generate (int style, uint32_t seed, int bars)
     s = best;
     search (s, style, rng, 7000, 0.5f);
     for (auto& o : s.objects) if (o.used) flavour (o, rng, 1.0f);
+    if (style == Garage)
+        for (auto& o : s.objects)
+        {
+            // The sub carries the track; everything tuned above it stays small
+            if (o.sound == Drop) { o.decay = rng.range (0.88f, 0.96f); o.level = 0.9f; o.fold = std::min (o.fold, 0.35f); }
+            else if (roleOf (o.sound) == Perc) o.level *= 0.74f;
+            // Long, breathy hats fill the top end
+            else if (o.sound == Tick)  { o.decay = rng.range (0.80f, 0.92f); o.level = 0.95f; }
+            else if (o.sound == Spray) { o.decay = rng.range (0.60f, 0.75f); o.level = 0.75f; }
+        }
     finish (s, style);
 
     // Patch it like a modular: one hit echoes into another drum, and one or two drums bend each other
@@ -231,12 +243,12 @@ const World& world (int i)
 {
     //                                                 chaos  zap    fold   length smash  space  swing  vol
     static const World w[kWorlds] = {
-        { "Sherbet",         Garage,    4, { 0,     0.50f, 0.22f, 0.42f, 0,     0.30f, 0.60f, 0 } },
-        { "Fizzy Laces",     Garage,   11, { 0.05f, 0.58f, 0.28f, 0.38f, 0.10f, 0.35f, 0.65f, 0 } },
-        { "Hard Boiled",     Garage,   22, { 0,     0.45f, 0.35f, 0.40f, 0.05f, 0.22f, 0.55f, 0 } },
-        { "Cola Cubes",      Garage,   35, { 0.08f, 0.55f, 0.25f, 0.46f, 0,     0.45f, 0.70f, 0 } },
-        { "Popping Candy",   Garage,   48, { 0.12f, 0.62f, 0.30f, 0.34f, 0.28f, 0.30f, 0.50f, 0 } },
-        { "Parma Violet",    Garage,   61, { 0.04f, 0.42f, 0.18f, 0.55f, 0,     0.62f, 0.60f, 0 } },
+        { "Sherbet",         Garage,    4, { 0,     0.50f, 0.22f, 0.42f, 0,     0.30f, 0.04f, 0 } },
+        { "Fizzy Laces",     Garage,   11, { 0.05f, 0.58f, 0.28f, 0.38f, 0.10f, 0.35f, 0.08f, 0 } },
+        { "Hard Boiled",     Garage,   22, { 0,     0.45f, 0.35f, 0.40f, 0.05f, 0.22f, 0,     0 } },
+        { "Cola Cubes",      Garage,   35, { 0.08f, 0.55f, 0.25f, 0.46f, 0,     0.45f, 0.12f, 0 } },
+        { "Popping Candy",   Garage,   48, { 0.12f, 0.62f, 0.30f, 0.34f, 0.28f, 0.30f, 0.06f, 0 } },
+        { "Parma Violet",    Garage,   61, { 0.04f, 0.42f, 0.18f, 0.55f, 0,     0.62f, 0.10f, 0 } },
         { "Tesla Funk",      Electro,  37, { 0,     0.50f, 0.28f, 0.40f, 0.08f, 0.32f, 0.35f, 0 } },
         { "Patch Bay Riot",  Electro,  23, { 0.05f, 0.65f, 0.45f, 0.42f, 0.18f, 0.28f, 0,     0 } },
         { "Four Volts",      Techno,    3, { 0,     0.48f, 0.30f, 0.45f, 0,     0.35f, 0.10f, 0 } },

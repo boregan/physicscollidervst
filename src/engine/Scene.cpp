@@ -81,6 +81,13 @@ void dropMuted (const Scene& s, Pattern& p)
 }
 }
 
+/** Sixteenths between the eighths play quieter. That contrast, more than late timing, is what makes a beat shuffle. */
+static float accent (float beat)
+{
+    const float sixteenths = beat * 4.0f, nearest = std::floor (sixteenths + 0.5f);
+    return std::abs (sixteenths - nearest) < 0.01f && ((int) nearest & 1) != 0 ? 0.72f : 1.0f;
+}
+
 void solve (const Scene& s, const Motion& motion, Pattern& p)
 {
     p.count = 0;
@@ -115,7 +122,7 @@ void solve (const Scene& s, const Motion& motion, Pattern& p)
             {
                 Event e;
                 e.beat = step == total ? 0.0f : t1;               // landing on the loop point is landing on the one
-                e.velocity = 0.6f + 0.4f * clampf (facing, 0, 1);
+                e.velocity = (0.6f + 0.4f * clampf (facing, 0, 1)) * accent (e.beat);
                 e.timbre = 1.0f - clampf (facing, 0, 1);
                 e.along = h.along;
                 e.object = (uint8_t) h.object;
@@ -142,7 +149,7 @@ void solve (const Scene& s, const Motion& motion, Pattern& p)
                 for (int k = 0; k < p.count; ++k) there |= p.events[(size_t) k].object == i && cellOf (p.events[(size_t) k].beat, s.cells()) == c;
                 Event e;
                 e.beat = (float) c * 0.25f;
-                e.velocity = c % 4 == 0 ? 1.0f : 0.8f;
+                e.velocity = (c % 4 == 0 ? 1.0f : 0.8f) * accent ((float) c * 0.25f);
                 e.object = (uint8_t) i;
                 e.source = FromPin;
                 if (! there) add (p, e);

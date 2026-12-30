@@ -19,7 +19,7 @@ static AudioProcessorValueTreeState::ParameterLayout makeLayout()
     percent (pid::smash, "Smash", 0);
     percent (pid::space, "Space", 0.3f);
     percent (pid::swing, "Swing", 0);
-    layout.add (std::make_unique<AudioParameterFloat> (ParameterID { pid::tempo, 2 }, "Tempo", NormalisableRange<float> (60, 200, 0.1f), 132.0f,
+    layout.add (std::make_unique<AudioParameterFloat> (ParameterID { pid::tempo, 2 }, "Tempo", NormalisableRange<float> (60, 200, 0.1f), 140.0f,
         AudioParameterFloatAttributes().withStringFromValueFunction ([] (float v, int) { return String (v, 1); })));
     layout.add (std::make_unique<AudioParameterFloat> (ParameterID { pid::volume, 2 }, "Volume", NormalisableRange<float> (-48, 6, 0.1f, 2.0f), 0.0f,
         AudioParameterFloatAttributes().withStringFromValueFunction ([] (float v, int) { return String (v, 1) + " dB"; })));

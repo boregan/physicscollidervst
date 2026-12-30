@@ -25,7 +25,7 @@ void Engine::reset()
     std::fill (echoL.begin(), echoL.end(), 0.0f);
     std::fill (echoR.begin(), echoR.end(), 0.0f);
     echoPos = 0; echoTime = 0;
-    echoLpL = echoLpR = echoHpL = echoHpR = duck = limiter = dcL = dcR = 0;
+    echoLpL = echoLpR = echoHpL = echoHpR = duck = subDuck = limiter = dcL = dcR = 0;
     gain = std::pow (10.0f, controls.volumeDb / 20.0f);
     space = controls.space;
     expected = -1; wasPlaying = false; dirty = true;
@@ -54,7 +54,7 @@ void Engine::fire (const Event& e)
     if (! o.used || o.mute) return;
     drums[e.object].trigger (o, e, { controls.zap, controls.fold, controls.length }, transpose, ++hitSeed * 7919u + e.object);
     const bool low = o.sound == Boom || o.sound == Drop;
-    const float a = ((o.x / kWorldW * 2.0f - 1.0f) * (low ? 0.0f : 0.75f) + 1.0f) * kPi * 0.25f;
+    const float a = ((o.x / kWorldW * 2.0f - 1.0f) * (low ? 0.0f : 0.95f) + 1.0f) * kPi * 0.25f;
     panL[e.object] = std::cos (a) * 1.41421f;
     panR[e.object] = std::sin (a) * 1.41421f;
     telemetry.hits[e.object].fetch_add (1, std::memory_order_relaxed);
@@ -143,6 +143,7 @@ void Engine::renderChunk (float* l, float* r, int n, double bpm)
 
     for (int i = 0; i < n; ++i)
     {
+        subDuck += (low - subDuck) * (low > subDuck ? 0.01f : 0.0008f);
         float in[3][4] = {};
         for (int s = 0; s < factor; ++s)
         {
@@ -152,7 +153,8 @@ void Engine::renderChunk (float* l, float* r, int n, double bpm)
             for (int k = 0; k < liveCount; ++k)
             {
                 const auto j = (size_t) live[(size_t) k];
-                const float v = drums[j].process (patch[j]);
+                float v = drums[j].process (patch[j]);
+                if (scene.objects[j].sound == Drop) v *= 1.0f - 0.75f * std::min (1.0f, subDuck);   // the sub steps aside for the kick
                 if (scene.objects[j].sound == Boom) in[0][s] += v;
                 else { in[1][s] += v * panL[j]; in[2][s] += v * panR[j]; }
             }

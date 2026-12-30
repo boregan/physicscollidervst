@@ -25,7 +25,7 @@ inline const Recipe& recipe (int s)
         //            hz    ratio  index sweep swMs  decMs modMs noise nMs  metal step  cut    oct  res   f  gain  tuned
 /* Boom    */ { 49,   1.0f, 0.2f, 3.1f, 20,  260,  14,  0.18f, 4,  0,    0,   1100,  3.6f, 0.1f, 0, 1.15f, false },
         /* Zap     */ { 262,  2.0f, 0.7f, 3.4f, 42,  210,  70,  0.00f, 4,  0,    0,   1800,  3.6f, 0.45f,0, 0.70f, true },   // sugary laser
-        /* Crack   */ { 210,  1.7f, 0.6f, 1.6f, 9,   115,  20,  0.95f, 85, 0,    0,   2600,  1.0f, 0.35f,1, 1.25f, false },  // crisp, woody snap
+        /* Crack   */ { 210,  1.7f, 0.6f, 1.6f, 9,   115,  20,  1.15f, 85, 0,    0,   3500,  1.0f, 0.35f,1, 1.25f, false },  // crisp, woody snap
         /* Tick    */ { 620,  1.0f, 0.0f, 0.2f, 8,   34,   15,  0.55f, 22, 0.8f, 0,   8600,  0.0f, 0.2f, 2, 1.70f, false },
         /* Spray   */ { 700,  2.0f, 0.8f, 1.2f, 90,  210,  150, 0.80f, 190,0.3f, 0,   6200,  1.0f, 0.45f,1, 0.80f, false },  // fizz
         /* Bleep   */ { 392,  2.0f, 0.7f, 0.3f, 8,   230,  60,  0.00f, 4,  0,    0,    900,  4.0f, 0.4f, 0, 0.70f, true },   // boiled-sweet pluck
